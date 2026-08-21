@@ -6,7 +6,8 @@
  */
 
 export const RAW_RESOURCES =
-  ['wood', 'stone', 'iron', 'pitch', 'wheat', 'flour', 'hops', 'ale', 'pigs'] as const;
+  ['wood', 'stone', 'iron', 'pitch', 'wheat', 'flour', 'hops', 'ale', 'pigs',
+   'oil', 'cows', 'horses'] as const;
 export const FOOD_RESOURCES = ['bread', 'cheese', 'apples', 'meat'] as const;
 /**
  * Finished arms. They live in the armoury, not on the yard -- a swordsman
@@ -36,6 +37,7 @@ export function isWeapon(r: Resource): r is WeaponResource {
 export const RESOURCE_LABELS: Record<Resource, string> = {
   wood: 'Wood', stone: 'Stone', iron: 'Iron', pitch: 'Pitch',
   wheat: 'Wheat', flour: 'Flour', hops: 'Hops', ale: 'Ale', pigs: 'Pigs',
+  oil: 'Oil', cows: 'Cows', horses: 'Horses',
   bread: 'Bread', cheese: 'Cheese', apples: 'Apples', meat: 'Meat',
   bows: 'Bows', crossbows: 'Crossbows', spears: 'Spears', pikes: 'Pikes',
   maces: 'Maces', swords: 'Swords', leather: 'Leather', armour: 'Armour',
@@ -80,6 +82,14 @@ export interface Production {
   inputs?: Partial<Record<Resource, number>>;
   /** Where the output is delivered. */
   to: Store;
+  /**
+   * Extra goods created in the same cycle.
+   *
+   * Dairy cheese and a cow for the tanner come from one herd, not two
+   * buildings. The byproduct is deposited at once rather than walked as a
+   * second load -- one trip still reads as the job, two would stall the farm.
+   */
+  also?: { output: Resource; amount: number };
 }
 
 /** One thing a workshop can be set to make. Fletcher: bows or crossbows. */
@@ -154,6 +164,22 @@ export interface BuildingDef {
    * arrive before anyone can drink it.
    */
   stocks?: { resource: Resource; capacity: number; batch: number };
+  /**
+   * A gatehouse or drawbridge: open it is a hole, closed it is a wall.
+   *
+   * Walkable on the def so the open state is the default; closing marks the
+   * footprint blocked for everyone, friend and foe. That is Crusader's rule,
+   * not a friendly-pass exception -- you open the gate for your own column.
+   */
+  gate?: boolean;
+  /** Towers and gatehouses contain a stair. Curtain wall does not. */
+  internalStairs?: boolean;
+  /** Wooden buildings catch from pitch, slaves and fire throwers. */
+  flammable?: boolean;
+  /** A drawbridge may be laid on a moat tile, replacing the water. */
+  onMoat?: boolean;
+  /** Walking priests this chapel sends into the town. */
+  priests?: number;
   description: string;
 }
 
@@ -161,8 +187,8 @@ export const BUILDINGS: Record<string, BuildingDef> = {
   keep: {
     name: 'keep', label: 'Keep', category: 'castle',
     footprint: [3, 3], cost: {}, workers: 0, terrain: 'any', hp: 900,
-    description: 'Your seat. Collects taxes and houses the first peasants.',
-    housing: 8,
+    description: 'Your seat. Collects taxes and houses the first peasants. The lord lives here.',
+    housing: 8, internalStairs: true,
   },
   stockpile: {
     name: 'stockpile', label: 'Stockpile', category: 'castle',
@@ -196,8 +222,8 @@ export const BUILDINGS: Record<string, BuildingDef> = {
     // the jobs that reach outside: woodcutters, the hunter, farms on land you
     // walled out. The gatehouse is how you avoid that, not how you satisfy the
     // guard.
-    walkable: true,
-    description: 'A way through your wall. Your people pass; the wall holds.',
+    walkable: true, gate: true, internalStairs: true,
+    description: 'A gate in your wall. Click it to open or close. Closed, nobody passes.',
   },
   pitch_ditch: {
     name: 'pitch_ditch', label: 'Pitch Ditch', category: 'castle',
@@ -210,16 +236,18 @@ export const BUILDINGS: Record<string, BuildingDef> = {
     name: 'siege_camp', label: 'Siege Camp', category: 'castle',
     footprint: [3, 3], cost: { wood: 40, stone: 10 }, workers: 0, terrain: 'any',
     description: 'Builds rams and catapults. The only way through stone.',
+    flammable: true,
   },
   barracks: {
     name: 'barracks', label: 'Barracks', category: 'castle',
     footprint: [3, 3], cost: { wood: 30, stone: 20 }, workers: 0, terrain: 'any',
     description: 'Recruit European troops here. They take a weapon from the armoury.',
+    flammable: true,
   },
   mercenary_post: {
     name: 'mercenary_post', label: 'Mercenary Post', category: 'castle',
     footprint: [3, 3], cost: { wood: 20, stone: 10 }, workers: 0, terrain: 'any',
-    sprite: 'barracks',
+    sprite: 'barracks', flammable: true,
     description: 'Hire Arabian troops for gold. They bring their own arms.',
   },
   armoury: {
@@ -231,19 +259,86 @@ export const BUILDINGS: Record<string, BuildingDef> = {
   tower: {
     name: 'tower', label: 'Tower', category: 'castle',
     footprint: [2, 2], cost: { stone: 20 }, workers: 0, terrain: 'any', hp: 420,
-    description: 'Stands above the curtain wall.',
+    description: 'Stands above the curtain wall. Has stairs inside.',
+    internalStairs: true,
   },
   lookout_tower: {
     name: 'lookout_tower', label: 'Lookout Tower', category: 'castle',
     footprint: [2, 2], cost: { stone: 10 }, workers: 0, terrain: 'any', hp: 220,
-    sprite: 'tower',
+    sprite: 'tower', internalStairs: true,
     description: 'A smaller tower. Cheap height for a couple of archers.',
+  },
+  round_tower: {
+    name: 'round_tower', label: 'Round Tower', category: 'castle',
+    footprint: [3, 3], cost: { stone: 40 }, workers: 0, terrain: 'any', hp: 620,
+    sprite: 'keep', internalStairs: true,
+    description: 'A fat stone tower. Holds more men and takes more punishment.',
+  },
+  perimeter_turret: {
+    name: 'perimeter_turret', label: 'Perimeter Turret', category: 'castle',
+    footprint: [1, 1], cost: { stone: 8 }, workers: 0, terrain: 'any', hp: 160,
+    sprite: 'tower', internalStairs: true, paintable: true,
+    description: 'A one-tile turret. Cheap height along a long wall.',
+  },
+  drawbridge: {
+    name: 'drawbridge', label: 'Drawbridge', category: 'castle',
+    footprint: [1, 1], cost: { wood: 10, stone: 4 }, workers: 0, terrain: 'any', hp: 180,
+    sprite: 'gatehouse', walkable: true, gate: true, onMoat: true,
+    description: 'Spans a moat. Click to raise or lower. Must be laid on a moat tile.',
+  },
+  oil_smelter: {
+    name: 'oil_smelter', label: 'Oil Smelter', category: 'castle',
+    footprint: [2, 2], cost: { wood: 20, stone: 5 }, workers: 1, terrain: 'any',
+    sprite: 'pitch_rig', workClip: 'dig', flammable: true,
+    produces: {
+      output: 'oil', amount: 1, seconds: 14, inputs: { pitch: 1 }, to: 'stockpile',
+    },
+    description: 'Boils pitch into oil for the pots on your walls.',
+  },
+  oil_pot: {
+    name: 'oil_pot', label: 'Oil Pot', category: 'castle',
+    footprint: [1, 1], cost: { wood: 8, pitch: 2 }, workers: 0, terrain: 'any', hp: 50,
+    sprite: 'pitch_ditch',
+    description: 'Dumps boiling oil on enemies below. Needs oil from the smelter.',
+  },
+  water_pot: {
+    name: 'water_pot', label: 'Water Pot', category: 'castle',
+    footprint: [1, 1], cost: { wood: 6 }, workers: 0, terrain: 'any', hp: 40,
+    sprite: 'ox_tether',
+    description: 'A vat of water. Drowns nearby fires, including burning buildings.',
+  },
+  engineers_guild: {
+    name: 'engineers_guild', label: "Engineer's Guild", category: 'castle',
+    footprint: [3, 3], cost: { wood: 25, stone: 15 }, workers: 0, terrain: 'any',
+    sprite: 'barracks', flammable: true,
+    description: 'Trains engineers, laddermen, siege towers and portable shields.',
+  },
+  tunnelers_guild: {
+    name: 'tunnelers_guild', label: "Tunneler's Guild", category: 'castle',
+    footprint: [3, 3], cost: { wood: 20, stone: 20 }, workers: 0, terrain: 'any',
+    sprite: 'quarry',
+    description: 'Sends tunnelers to undermine walls from below.',
+  },
+  stables: {
+    name: 'stables', label: 'Stables', category: 'castle',
+    footprint: [3, 3], cost: { wood: 25 }, workers: 1, terrain: 'any',
+    sprite: 'hunter', workClip: 'dig', flammable: true,
+    produces: {
+      output: 'horses', amount: 1, seconds: 22, inputs: { wheat: 2 }, to: 'stockpile',
+    },
+    description: 'Raises warhorses. Knights will not mount without one.',
+  },
+  dog_cage: {
+    name: 'dog_cage', label: 'Dog Cage', category: 'castle',
+    footprint: [2, 2], cost: { wood: 10 }, workers: 0, terrain: 'any', hp: 60,
+    sprite: 'ox_tether', flammable: true,
+    description: 'Releases war dogs when the enemy comes near.',
   },
   stairs: {
     name: 'stairs', label: 'Stairs', category: 'castle',
     footprint: [1, 1], cost: { stone: 2 }, workers: 0, terrain: 'any', hp: 90,
     sprite: 'wall',
-    description: 'Climb onto the wall-walk. Cheaper than a wall, and you can man it.',
+    description: 'The only way onto curtain wall. Towers and gatehouses have their own.',
   },
   moat: {
     name: 'moat', label: 'Moat', category: 'castle',
@@ -262,30 +357,31 @@ export const BUILDINGS: Record<string, BuildingDef> = {
   hovel: {
     name: 'hovel', label: 'Hovel', category: 'town',
     footprint: [2, 2], cost: { wood: 6 }, workers: 0, terrain: 'any',
-    housing: 8,
+    housing: 8, flammable: true,
     description: 'Houses eight peasants.',
   },
   market: {
     name: 'market', label: 'Market', category: 'town',
     footprint: [3, 3], cost: { wood: 10 }, workers: 0, terrain: 'any',
+    flammable: true,
     description: 'Buy and sell goods for gold.',
   },
   chapel: {
     name: 'chapel', label: 'Chapel', category: 'town',
     footprint: [2, 2], cost: { wood: 10, stone: 5 }, workers: 0, terrain: 'any',
-    sprite: 'hovel', religion: 12,
-    description: 'A small place of worship. Blesses a dozen people.',
+    sprite: 'hovel', religion: 12, priests: 1, flammable: true,
+    description: 'A small place of worship. A priest walks the town from here.',
   },
   church: {
     name: 'church', label: 'Church', category: 'town',
     footprint: [3, 3], cost: { wood: 20, stone: 20 }, workers: 0, terrain: 'any',
-    sprite: 'mill', religion: 30,
-    description: 'Blesses a parish. Build more as the town grows.',
+    sprite: 'mill', religion: 30, priests: 2, flammable: true,
+    description: 'Blesses a parish. Two priests walk from the door.',
   },
   cathedral: {
     name: 'cathedral', label: 'Cathedral', category: 'town',
     footprint: [3, 3], cost: { wood: 40, stone: 50 }, workers: 0, terrain: 'any',
-    sprite: 'keep', religion: 60,
+    sprite: 'keep', religion: 60, priests: 3,
     description: 'The great church. One of these covers a large town.',
   },
   well: {
@@ -297,8 +393,8 @@ export const BUILDINGS: Record<string, BuildingDef> = {
   apothecary: {
     name: 'apothecary', label: 'Apothecary', category: 'town',
     footprint: [2, 2], cost: { wood: 20 }, workers: 0, terrain: 'any',
-    sprite: 'bakery',
-    description: 'Keeps disease off an overcrowded town.',
+    sprite: 'bakery', flammable: true,
+    description: 'Keeps disease off an overcrowded town. Priests and healers walk from here.',
   },
   garden: {
     name: 'garden', label: 'Garden', category: 'town',
@@ -312,6 +408,30 @@ export const BUILDINGS: Record<string, BuildingDef> = {
     sprite: 'tower', fear: 'good',
     description: 'A statue in the square. The town is proud of it.',
   },
+  maypole: {
+    name: 'maypole', label: 'Maypole', category: 'town',
+    footprint: [2, 2], cost: { wood: 8 }, workers: 0, terrain: 'any',
+    sprite: 'ox_tether', fear: 'good',
+    description: 'Dancing around the pole. Kindness without a garden\'s footprint.',
+  },
+  dancing_bear: {
+    name: 'dancing_bear', label: 'Dancing Bear', category: 'town',
+    footprint: [2, 2], cost: { wood: 10 }, workers: 0, terrain: 'any',
+    sprite: 'hunter', fear: 'good',
+    description: 'A trained bear. The crowd loves it.',
+  },
+  pond: {
+    name: 'pond', label: 'Pond', category: 'town',
+    footprint: [3, 3], cost: { wood: 6 }, workers: 0, terrain: 'any',
+    sprite: 'pitch_ditch', fear: 'good', walkable: true,
+    description: 'A garden pond. Calm, and the ducks do not mind the siege.',
+  },
+  shrine: {
+    name: 'shrine', label: 'Shrine', category: 'town',
+    footprint: [1, 1], cost: { stone: 6 }, workers: 0, terrain: 'any',
+    sprite: 'tower', fear: 'good',
+    description: 'A small roadside shrine. Cheap kindness.',
+  },
   gallows: {
     name: 'gallows', label: 'Gallows', category: 'town',
     footprint: [2, 2], cost: { wood: 8 }, workers: 0, terrain: 'any',
@@ -324,13 +444,43 @@ export const BUILDINGS: Record<string, BuildingDef> = {
     sprite: 'ox_tether', fear: 'bad',
     description: 'Public punishment. Cheaper cruelty than a gallows.',
   },
+  gibbet: {
+    name: 'gibbet', label: 'Gibbet', category: 'town',
+    footprint: [1, 1], cost: { wood: 5 }, workers: 0, terrain: 'any',
+    sprite: 'ox_tether', fear: 'bad',
+    description: 'A cage on a pole. The town sees it and hurries.',
+  },
+  dunking_stool: {
+    name: 'dunking_stool', label: 'Dunking Stool', category: 'town',
+    footprint: [2, 2], cost: { wood: 8 }, workers: 0, terrain: 'any',
+    sprite: 'ox_tether', fear: 'bad',
+    description: 'Ducked in the pond as a lesson. Cruel, and cheap.',
+  },
+  stretching_rack: {
+    name: 'stretching_rack', label: 'Stretching Rack', category: 'town',
+    footprint: [2, 2], cost: { wood: 10 }, workers: 0, terrain: 'any',
+    sprite: 'ox_tether', fear: 'bad',
+    description: 'A rack in the square. The fear factor at full stretch.',
+  },
+  dungeon: {
+    name: 'dungeon', label: 'Dungeon', category: 'town',
+    footprint: [2, 2], cost: { stone: 15 }, workers: 0, terrain: 'any',
+    sprite: 'keep', fear: 'bad',
+    description: 'A prison under the town. Cruelty with stone walls.',
+  },
+  burning_stake: {
+    name: 'burning_stake', label: 'Burning Stake', category: 'town',
+    footprint: [1, 1], cost: { wood: 8 }, workers: 0, terrain: 'any',
+    sprite: 'ox_tether', fear: 'bad',
+    description: 'The stake. Maximum cruelty; the town will not forget it.',
+  },
 
   woodcutter: {
     name: 'woodcutter', label: "Woodcutter's Hut", category: 'industry',
     footprint: [2, 2], cost: { wood: 3 }, workers: 1, terrain: 'any',
     produces: { output: 'wood', amount: 2, seconds: 9, to: 'stockpile' },
     description: 'Fells trees for wood.',
-    workClip: 'chop',
+    workClip: 'chop', flammable: true,
   },
   quarry: {
     name: 'quarry', label: 'Quarry', category: 'industry',
@@ -372,11 +522,12 @@ export const BUILDINGS: Record<string, BuildingDef> = {
       } },
     ],
     description: 'Cuts bows or crossbows from wood. Switch the product in Workshops.',
+    flammable: true,
   },
   poleturner: {
     name: 'poleturner', label: "Poleturner's Workshop", category: 'industry',
     footprint: [2, 2], cost: { wood: 20 }, workers: 1, terrain: 'any',
-    sprite: 'woodcutter', workClip: 'chop',
+    sprite: 'woodcutter', workClip: 'chop', flammable: true,
     recipes: [
       { label: 'Spears', production: {
         output: 'spears', amount: 1, seconds: 12, inputs: { wood: 2 }, to: 'armoury',
@@ -390,7 +541,7 @@ export const BUILDINGS: Record<string, BuildingDef> = {
   blacksmith: {
     name: 'blacksmith', label: 'Blacksmith', category: 'industry',
     footprint: [2, 2], cost: { wood: 20, iron: 5 }, workers: 1, terrain: 'any',
-    sprite: 'bakery', workClip: 'mine',
+    sprite: 'bakery', workClip: 'mine', flammable: true,
     recipes: [
       { label: 'Maces', production: {
         output: 'maces', amount: 1, seconds: 14, inputs: { iron: 1 }, to: 'armoury',
@@ -404,14 +555,14 @@ export const BUILDINGS: Record<string, BuildingDef> = {
   tanner: {
     name: 'tanner', label: "Tanner's Workshop", category: 'industry',
     footprint: [2, 2], cost: { wood: 15 }, workers: 1, terrain: 'any',
-    sprite: 'slaughterhouse', workClip: 'dig',
-    produces: { output: 'leather', amount: 1, seconds: 14, to: 'armoury' },
-    description: 'Cures leather armour from hides.',
+    sprite: 'slaughterhouse', workClip: 'dig', flammable: true,
+    produces: { output: 'leather', amount: 1, seconds: 14, inputs: { cows: 1 }, to: 'armoury' },
+    description: 'Cures leather from dairy cows. No cows, no leather — cheese or hides, not both for free.',
   },
   armourer: {
     name: 'armourer', label: "Armourer's Workshop", category: 'industry',
     footprint: [2, 2], cost: { wood: 20, stone: 10 }, workers: 1, terrain: 'any',
-    sprite: 'mill', workClip: 'mine',
+    sprite: 'mill', workClip: 'mine', flammable: true,
     produces: {
       output: 'armour', amount: 1, seconds: 18, inputs: { iron: 1 }, to: 'armoury',
     },
@@ -423,27 +574,30 @@ export const BUILDINGS: Record<string, BuildingDef> = {
     footprint: [3, 3], cost: { wood: 20 }, workers: 1, terrain: 'green',
     produces: { output: 'wheat', amount: 2, seconds: 13, to: 'stockpile' },
     description: 'Grows wheat. Needs green land.',
-    workClip: 'dig',
+    workClip: 'dig', flammable: true,
   },
   apple_orchard: {
     name: 'apple_orchard', label: 'Apple Orchard', category: 'farm',
     footprint: [3, 3], cost: { wood: 15 }, workers: 1, terrain: 'green',
     produces: { output: 'apples', amount: 3, seconds: 13, to: 'granary' },
     description: 'Grows apples. Needs green land.',
-    workClip: 'dig',
+    workClip: 'dig', flammable: true,
   },
   dairy_farm: {
     name: 'dairy_farm', label: 'Dairy Farm', category: 'farm',
     footprint: [3, 3], cost: { wood: 20 }, workers: 1, terrain: 'green',
-    produces: { output: 'cheese', amount: 2, seconds: 15, to: 'granary' },
-    description: 'Keeps cows for cheese. Needs green land.',
-    workClip: 'dig',
+    produces: {
+      output: 'cheese', amount: 2, seconds: 15, to: 'granary',
+      also: { output: 'cows', amount: 1 },
+    },
+    description: 'Keeps cows for cheese. Surplus beasts go to the stockpile for the tanner.',
+    workClip: 'dig', flammable: true,
   },
   pig_farm: {
     name: 'pig_farm', label: 'Pig Farm', category: 'farm',
     footprint: [3, 3], cost: { wood: 20 }, workers: 1, terrain: 'green',
     produces: { output: 'pigs', amount: 1, seconds: 18, to: 'stockpile' },
-    workClip: 'dig',
+    workClip: 'dig', flammable: true,
     description: 'Raises pigs. Needs green land.',
   },
   slaughterhouse: {
@@ -453,7 +607,7 @@ export const BUILDINGS: Record<string, BuildingDef> = {
       output: 'meat', amount: 4, seconds: 12,
       inputs: { pigs: 1 }, to: 'granary',
     },
-    workClip: 'chop',
+    workClip: 'chop', flammable: true,
     description: 'Butchers pigs into meat.',
   },
 
@@ -461,14 +615,14 @@ export const BUILDINGS: Record<string, BuildingDef> = {
     name: 'hunter', label: "Hunter's Hut", category: 'farm',
     footprint: [2, 2], cost: { wood: 20 }, workers: 1, terrain: 'any',
     produces: { output: 'meat', amount: 2, seconds: 16, to: 'granary' },
-    workClip: 'chop',
+    workClip: 'chop', flammable: true,
     description: 'Hunts gazelle on the open land. Needs no green ground.',
   },
   hops_farm: {
     name: 'hops_farm', label: 'Hops Farm', category: 'farm',
     footprint: [3, 3], cost: { wood: 20 }, workers: 1, terrain: 'green',
     produces: { output: 'hops', amount: 2, seconds: 14, to: 'stockpile' },
-    workClip: 'dig',
+    workClip: 'dig', flammable: true,
     description: 'Grows hops for brewing. Needs green land.',
   },
   brewery: {
@@ -478,13 +632,14 @@ export const BUILDINGS: Record<string, BuildingDef> = {
       output: 'ale', amount: 2, seconds: 12,
       inputs: { hops: 2 }, to: 'stockpile',
     },
-    workClip: 'dig',
+    workClip: 'dig', flammable: true,
     description: 'Brews hops into ale.',
   },
   inn: {
     name: 'inn', label: 'Inn', category: 'food',
     footprint: [3, 3], cost: { wood: 30 }, workers: 1, terrain: 'any',
     stocks: { resource: 'ale', capacity: 12, batch: 4 },
+    flammable: true,
     description: 'Serves ale. Its drayman fetches barrels from the stockpile.',
   },
 
@@ -496,7 +651,7 @@ export const BUILDINGS: Record<string, BuildingDef> = {
       inputs: { wheat: 2 }, to: 'stockpile',
     },
     description: 'Grinds wheat into flour.',
-    workClip: 'dig',
+    workClip: 'dig', flammable: true,
   },
   bakery: {
     name: 'bakery', label: 'Bakery', category: 'food',
@@ -506,22 +661,27 @@ export const BUILDINGS: Record<string, BuildingDef> = {
       inputs: { flour: 2 }, to: 'granary',
     },
     description: 'Bakes flour into bread. Two loaves per sack.',
-    workClip: 'dig',
+    workClip: 'dig', flammable: true,
   },
 };
 
 /** Buildings offered in the build menu, in the order they appear. */
 export const BUILD_MENU: { category: Category; label: string; items: string[] }[] = [
   { category: 'castle', label: 'Castle',
-    items: ['wall', 'stairs', 'gatehouse', 'tower', 'lookout_tower',
-            'moat', 'pitch_ditch', 'killing_pit',
-            'barracks', 'mercenary_post', 'siege_camp'] },
+    items: ['wall', 'stairs', 'gatehouse', 'drawbridge',
+            'tower', 'lookout_tower', 'round_tower', 'perimeter_turret',
+            'moat', 'pitch_ditch', 'killing_pit', 'oil_pot', 'water_pot',
+            'barracks', 'mercenary_post', 'siege_camp',
+            'engineers_guild', 'tunnelers_guild', 'stables', 'dog_cage'] },
   { category: 'castle', label: 'Stores', items: ['stockpile', 'granary', 'armoury'] },
   { category: 'town', label: 'Town',
     items: ['hovel', 'market', 'chapel', 'church', 'cathedral',
-            'well', 'apothecary', 'garden', 'statue', 'gallows', 'stocks'] },
+            'well', 'apothecary',
+            'garden', 'statue', 'maypole', 'dancing_bear', 'pond', 'shrine',
+            'gallows', 'stocks', 'gibbet', 'dunking_stool', 'stretching_rack',
+            'dungeon', 'burning_stake'] },
   { category: 'industry', label: 'Industry',
-    items: ['woodcutter', 'quarry', 'ox_tether', 'iron_mine', 'pitch_rig',
+    items: ['woodcutter', 'quarry', 'ox_tether', 'iron_mine', 'pitch_rig', 'oil_smelter',
             'fletcher', 'poleturner', 'blacksmith', 'tanner', 'armourer'] },
   { category: 'farm', label: 'Farms',
     items: ['wheat_farm', 'apple_orchard', 'dairy_farm', 'pig_farm', 'hunter', 'hops_farm'] },
@@ -591,6 +751,17 @@ export const STORE_SPRITES: Record<PaintedStore, { empty: string; prefix: string
 };
 
 /**
+ * Which pile sprite a new good borrows until its own render exists.
+ *
+ * Oil is tar in a vat; cows and horses are livestock crates like pigs.
+ */
+export const PILE_SPRITE: Partial<Record<Resource, Resource>> = {
+  oil: 'pitch',
+  cows: 'pigs',
+  horses: 'pigs',
+};
+
+/**
  * Weapons one armoury building will take, all types together.
  *
  * Eighty is a real army -- fifty spearmen and a score of swords -- and a
@@ -620,6 +791,9 @@ export const PRICES: Partial<Record<Resource, [number, number]>> = {
   bread:  [18, 11],
   cheese: [26, 16],
   apples: [17, 10],
+  oil:    [48, 30],
+  cows:   [36, 22],
+  horses: [80, 50],
 };
 
 // --- population and popularity --------------------------------------------
@@ -684,8 +858,24 @@ export const FEAR_SCORE_MAX = 5;
 
 /** Tiles a well will drown a fire in. */
 export const WELL_RADIUS = 4.5;
+/** Water pots are smaller, and sit on the wall-walk. */
+export const WATER_POT_RADIUS = 3.2;
 /** Damage a killing pit deals per second to enemies standing on it. */
 export const PIT_DPS = 10;
+
+/** Oil a pot dumps on one pour, and how long until it can pour again. */
+export const OIL_PER_DUMP = 1;
+export const OIL_DUMP_COOLDOWN = 7;
+export const OIL_DUMP_RANGE = 2.4;
+export const OIL_DUMP_DPS = 28;
+export const OIL_DUMP_SECONDS = 3.2;
+
+/** A wooden building on fire. */
+export const BUILDING_FIRE_SECONDS = 18;
+export const BUILDING_FIRE_DPS = 7;
+export const BUILDING_FIRE_SPREAD = 2.8;
+/** Chance per hovel per minute of a random house fire. */
+export const HOUSE_FIRE_PER_MIN = 0.02;
 
 /**
  * How much punishment a building takes.
@@ -705,7 +895,10 @@ export const GARRISON_HEIGHT: Record<string, number> = {
   stairs: 0.92,
   tower: 1.65,
   lookout_tower: 1.65,
+  round_tower: 1.90,
+  perimeter_turret: 1.40,
   gatehouse: 1.41,
+  keep: 1.85,
 };
 
 /** Extra reach a man gains from standing on a wall. */
@@ -721,6 +914,46 @@ export const RANGED_THRESHOLD = 3.0;
 
 export function canGarrison(name: string): boolean {
   return GARRISON_HEIGHT[name] !== undefined;
+}
+
+/**
+ * Does this footprint block walking?
+ *
+ * A gate is a hole while open and a wall while shut. Everything else uses
+ * `walkable` as a static fact.
+ */
+export function blocksPath(def: BuildingDef, open = true): boolean {
+  if (def.gate) return !open;
+  return !def.walkable;
+}
+
+/** Timber catches; stone, earth and water do not. */
+export function isFlammable(name: string): boolean {
+  const def = BUILDINGS[name];
+  if (!def) return false;
+  if (def.flammable !== undefined) return def.flammable;
+  return (def.cost.wood ?? 0) > (def.cost.stone ?? 0);
+}
+
+/** Stone to restore a damaged building, scaled by how much is missing. */
+export function repairStone(def: BuildingDef, hp: number): number {
+  const max = buildingHp(def);
+  const missing = max - hp;
+  if (missing <= 0) return 0;
+  const base = def.cost.stone ?? Math.max(1, Math.ceil((def.cost.wood ?? 4) / 4));
+  return Math.max(1, Math.ceil(base * (missing / max)));
+}
+
+/** Half the remaining value, floored per good. */
+export function refundFor(def: BuildingDef, hp: number): Partial<Record<Resource, number>> {
+  const max = buildingHp(def);
+  const frac = 0.5 * Math.max(0, Math.min(1, hp / max));
+  const out: Partial<Record<Resource, number>> = {};
+  for (const [r, n] of Object.entries(def.cost)) {
+    const give = Math.floor((n ?? 0) * frac);
+    if (give > 0) out[r as Resource] = give;
+  }
+  return out;
 }
 
 /**
@@ -779,8 +1012,30 @@ export interface SoldierType {
    * escorting, since they cannot defend themselves at all.
    */
   siege?: boolean;
+  /**
+   * A tower engine: mangonel or ballista. Can be posted on a tower, unlike
+   * a ram.
+   */
+  towerEngine?: boolean;
+  /** Climbs enemy walls without stairs (assassin, ladderman). */
+  climb?: boolean;
+  /** Plants a ladder so allied melee can fight men on that wall. */
+  ladder?: boolean;
+  /** Nearby friendlies take half damage. */
+  shield?: boolean;
+  /** Undermines walls: siege damage from the guild, not the camp. */
+  tunnel?: boolean;
+  /** Lets allied infantry climb an adjacent enemy wall. */
+  siegeTower?: boolean;
+  /** Lights wooden buildings. */
+  ignite?: boolean;
+  /** The lord himself. Killing him ends that side. */
+  lord?: boolean;
+  /** Released from a dog cage, not recruited. */
+  dog?: boolean;
   /** Which building must exist to buy this. */
-  from: 'barracks' | 'siege_camp' | 'mercenary_post';
+  from: 'barracks' | 'siege_camp' | 'mercenary_post'
+      | 'engineers_guild' | 'tunnelers_guild' | 'keep' | 'dog_cage';
   description: string;
 }
 
@@ -803,6 +1058,15 @@ export const UNIT_SPRITE: Record<string, string> = {
   fire_thrower: 'archer',
   trebuchet: 'catapult',
   fire_ballista: 'catapult',
+  engineer: 'spearman',
+  ladderman: 'spearman',
+  tunneler: 'spearman',
+  portable_shield: 'ram',
+  siege_tower: 'ram',
+  mangonel: 'catapult',
+  ballista: 'catapult',
+  lord: 'swordsman',
+  war_dog: 'spearman',
 };
 
 export function unitSprite(type: string): string {
@@ -846,14 +1110,14 @@ export const SOLDIER_TYPES: Record<string, SoldierType> = {
   },
   knight: {
     name: 'knight', from: 'barracks', label: 'Knight', gold: 100,
-    cost: { swords: 1, armour: 1 },
+    cost: { swords: 1, armour: 1, horses: 1 },
     hp: 110, speed: 2.05, damage: 14, range: 0.95, cooldown: 1.35,
-    description: 'Mounted. Expensive, fast, and hard to stop.',
+    description: 'Mounted. Needs a sword, armour, and a horse from the stables.',
   },
   slave: {
     name: 'slave', from: 'mercenary_post', label: 'Slave', gold: 5, cost: {},
-    hp: 18, speed: 1.85, damage: 4, range: 0.9, cooldown: 1.0,
-    description: 'Cheap fodder. Gold only — no weapon from your stores.',
+    hp: 18, speed: 1.85, damage: 4, range: 0.9, cooldown: 1.0, ignite: true,
+    description: 'Cheap fodder who will torch a wooden building they reach.',
   },
   slinger: {
     name: 'slinger', from: 'mercenary_post', label: 'Slinger', gold: 12, cost: {},
@@ -862,8 +1126,8 @@ export const SOLDIER_TYPES: Record<string, SoldierType> = {
   },
   assassin: {
     name: 'assassin', from: 'mercenary_post', label: 'Assassin', gold: 60, cost: {},
-    hp: 48, speed: 2.0, damage: 16, range: 0.9, cooldown: 1.1,
-    description: 'Fast and lethal in a duel. Gold only.',
+    hp: 48, speed: 2.0, damage: 16, range: 0.9, cooldown: 1.1, climb: true,
+    description: 'Climbs enemy walls. Fast and lethal in a duel. Gold only.',
   },
   arabian_swordsman: {
     name: 'arabian_swordsman', from: 'mercenary_post', label: 'Arabian Swordsman',
@@ -878,8 +1142,8 @@ export const SOLDIER_TYPES: Record<string, SoldierType> = {
   },
   fire_thrower: {
     name: 'fire_thrower', from: 'mercenary_post', label: 'Fire Thrower', gold: 50, cost: {},
-    hp: 30, speed: 1.35, damage: 14, range: 3.2, cooldown: 1.8,
-    description: 'Hurls pots of pitch. Short range, ugly wounds.',
+    hp: 30, speed: 1.35, damage: 14, range: 3.2, cooldown: 1.8, ignite: true,
+    description: 'Hurls pots of pitch. Sets wooden buildings alight.',
   },
 };
 
@@ -917,10 +1181,79 @@ export const SIEGE_TYPES: Record<string, SoldierType> = {
   },
 };
 
-Object.assign(SOLDIER_TYPES, SIEGE_TYPES);
+export const ENGINEER_TYPES: Record<string, SoldierType> = {
+  engineer: {
+    name: 'engineer', from: 'engineers_guild', label: 'Engineer', gold: 30, cost: {},
+    hp: 28, speed: 1.4, damage: 4, range: 0.9, cooldown: 1.3,
+    description: 'Builds and crews engines. Soft in a fight.',
+  },
+  ladderman: {
+    name: 'ladderman', from: 'engineers_guild', label: 'Ladderman', gold: 16, cost: { wood: 4 },
+    hp: 24, speed: 1.45, damage: 3, range: 0.9, cooldown: 1.4,
+    climb: true, ladder: true,
+    description: 'Plants a ladder. Allied melee can then fight men on that wall.',
+  },
+  portable_shield: {
+    name: 'portable_shield', from: 'engineers_guild', label: 'Portable Shield', gold: 40,
+    cost: { wood: 8 },
+    hp: 140, speed: 0.7, damage: 0, range: 0.5, cooldown: 2, shield: true,
+    description: 'A walking mantlet. Nearby friends take half the blows.',
+  },
+  siege_tower: {
+    name: 'siege_tower', from: 'engineers_guild', label: 'Siege Tower', gold: 150,
+    cost: { wood: 30 },
+    hp: 160, speed: 0.42, damage: 8, range: 1.6, cooldown: 3.0, siege: true, siegeTower: true,
+    description: 'Pushed to a wall so your infantry can climb it.',
+  },
+  mangonel: {
+    name: 'mangonel', from: 'engineers_guild', label: 'Mangonel', gold: 160,
+    cost: { wood: 20, iron: 8 },
+    hp: 70, speed: 0.48, damage: 22, range: 8.0, cooldown: 3.6, siege: true, towerEngine: true,
+    description: 'A stone-thrower. Post it on a tower, or drag it into the field.',
+  },
+  ballista: {
+    name: 'ballista', from: 'engineers_guild', label: 'Ballista', gold: 140,
+    cost: { wood: 18, iron: 8 },
+    hp: 65, speed: 0.50, damage: 14, range: 9.0, cooldown: 2.8, towerEngine: true,
+    description: 'A bolt-thrower for a tower top. Shoots men, not walls.',
+  },
+};
+
+export const TUNNELER_TYPES: Record<string, SoldierType> = {
+  tunneler: {
+    name: 'tunneler', from: 'tunnelers_guild', label: 'Tunneler', gold: 40, cost: {},
+    hp: 36, speed: 1.15, damage: 26, range: 1.4, cooldown: 2.2, siege: true, tunnel: true,
+    description: 'Digs under walls. Ignores soldiers and only works on stone.',
+  },
+};
+
+export const SPECIAL_TYPES: Record<string, SoldierType> = {
+  lord: {
+    name: 'lord', from: 'keep', label: 'Lord', gold: 0, cost: {},
+    hp: 220, speed: 1.35, damage: 18, range: 0.95, cooldown: 1.2, lord: true,
+    description: 'The lord of this castle. If he falls, the castle falls.',
+  },
+  war_dog: {
+    name: 'war_dog', from: 'dog_cage', label: 'War Dog', gold: 0, cost: {},
+    hp: 22, speed: 2.4, damage: 7, range: 0.8, cooldown: 0.85, dog: true,
+    description: 'Released from a cage when the enemy is close.',
+  },
+};
+
+Object.assign(SOLDIER_TYPES, SIEGE_TYPES, ENGINEER_TYPES, TUNNELER_TYPES, SPECIAL_TYPES);
 
 export const SOLDIER_ORDER = [
   'spearman', 'archer', 'maceman', 'crossbowman', 'pikeman', 'swordsman', 'knight',
   'slave', 'slinger', 'assassin', 'arabian_swordsman', 'horse_archer', 'fire_thrower',
   'ram', 'catapult', 'trebuchet', 'fire_ballista',
+  'engineer', 'ladderman', 'portable_shield', 'siege_tower', 'mangonel', 'ballista',
+  'tunneler',
 ] as const;
+
+export type Stance = 'aggressive' | 'stand_ground' | 'defensive';
+export const STANCES: Stance[] = ['aggressive', 'stand_ground', 'defensive'];
+export const STANCE_LABEL: Record<Stance, string> = {
+  aggressive: 'Aggressive',
+  stand_ground: 'Stand ground',
+  defensive: 'Defensive',
+};

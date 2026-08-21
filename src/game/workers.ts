@@ -330,6 +330,9 @@ export class WorkerPool {
           this.world.harvest(b, w);
           w.carrying = prod.output;
           w.carryAmount = prod.amount;
+          if (prod.also && this.state.roomFor(prod.also.output) >= prod.also.amount) {
+            this.state.deposit(prod.also.output, prod.also.amount);
+          }
           const kind = storeOf(prod.output);
           const store = this.world.nearestStore(kind, w.x, w.z);
           if (!store) {

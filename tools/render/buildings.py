@@ -1235,6 +1235,224 @@ def stocks():
     return geom.join(parts, "stocks"), (2, 2)
 
 
+def round_tower():
+    stone = M.castle_stone()
+    dark = M.iron()
+    parts = [
+        geom.cylinder("rt_body", (1.5, 1.5, 0.0), 1.42, 2.15, stone, segments=16),
+        geom.cylinder("rt_deck", (1.5, 1.5, 2.15), 1.48, 0.08, stone, segments=16),
+    ]
+    parts += geom.crenellate("rt_cren", (0.12, 0.12), 2.76, 2.76, stone,
+                             merlon=0.28, gap=0.22, height=0.28, thickness=0.14, z=2.23)
+    parts.append(geom.box("rt_door", (1.22, -0.04, 0.0), (0.56, 0.16, 0.95), dark))
+    return geom.join(parts, "round_tower"), (3, 3)
+
+
+def perimeter_turret():
+    stone = M.castle_stone()
+    parts = [
+        geom.box("pt_body", (0.08, 0.08, 0.0), (0.84, 0.84, 1.35), stone),
+        geom.box("pt_cap", (0.02, 0.02, 1.35), (0.96, 0.96, 0.10), stone),
+    ]
+    parts += geom.crenellate("pt_cren", (0.02, 0.02), 0.96, 0.96, stone,
+                             merlon=0.18, gap=0.14, height=0.20, thickness=0.10, z=1.45)
+    return geom.join(parts, "perimeter_turret"), (1, 1)
+
+
+def drawbridge():
+    timber = M.timber(dark=True)
+    iron = M.iron()
+    parts = [
+        geom.box("db_deck", (0.04, -0.20, 0.16), (0.92, 1.40, 0.08), timber),
+        geom.box("db_chain_l", (0.12, -0.18, 0.24), (0.05, 0.05, 0.70), iron),
+        geom.box("db_chain_r", (0.83, -0.18, 0.24), (0.05, 0.05, 0.70), iron),
+    ]
+    return geom.join(parts, "drawbridge"), (1, 1)
+
+
+def oil_smelter():
+    stone = M.rough_stone("SmelterStone")
+    iron = M.iron()
+    tar = M.cloth("Oil", colour=(0.12, 0.10, 0.06))
+    parts = [
+        geom.box("os_body", (0.20, 0.22, 0.0), (1.60, 1.56, 0.70), stone),
+        geom.cylinder("os_vat", (1.0, 1.0, 0.70), 0.42, 0.38, iron, segments=12),
+        geom.cylinder("os_oil", (1.0, 1.0, 0.92), 0.36, 0.08, tar, segments=12),
+        geom.box("os_flue", (1.45, 0.40, 0.70), (0.22, 0.22, 0.95), stone),
+    ]
+    return geom.join(parts, "oil_smelter"), (2, 2)
+
+
+def oil_pot():
+    iron = M.iron()
+    tar = M.cloth("OilPot", colour=(0.14, 0.10, 0.05))
+    parts = [
+        geom.cylinder("op_bowl", (0.50, 0.50, 0.0), 0.28, 0.32, iron, segments=10),
+        geom.cylinder("op_oil", (0.50, 0.50, 0.22), 0.22, 0.08, tar, segments=10),
+    ]
+    return geom.join(parts, "oil_pot"), (1, 1)
+
+
+def water_pot():
+    iron = M.iron()
+    water = M.cloth("WaterPot", colour=(0.28, 0.48, 0.62))
+    parts = [
+        geom.cylinder("wp_bowl", (0.50, 0.50, 0.0), 0.28, 0.32, iron, segments=10),
+        geom.cylinder("wp_water", (0.50, 0.50, 0.22), 0.22, 0.08, water, segments=10),
+    ]
+    return geom.join(parts, "water_pot"), (1, 1)
+
+
+def engineers_guild():
+    wall = M.plaster(tint=(0.78, 0.70, 0.54))
+    roof = M.thatch()
+    timber = M.timber(dark=True)
+    parts = [
+        geom.box("eg_body", (0.18, 0.20, 0.0), (2.64, 2.60, 0.85), wall),
+        geom.gable("eg_roof", (0.18, 0.20, 0.85), (2.64, 2.60, 0.70), roof, overhang=0.16),
+        geom.box("eg_beam", (0.18, 1.40, 0.40), (2.64, 0.10, 0.12), timber),
+        geom.arch_doorway("eg_door", (1.20, 0.12, 0.0), 0.55, 0.72, 0.10, M.iron()),
+    ]
+    return geom.join(parts, "engineers_guild"), (3, 3)
+
+
+def tunnelers_guild():
+    stone = M.rough_stone("TunnelStone")
+    timber = M.timber(dark=True)
+    parts = [
+        geom.box("tg_body", (0.15, 0.20, 0.0), (2.70, 2.60, 0.62), stone),
+        geom.box("tg_roof", (0.05, 0.10, 0.62), (2.90, 2.80, 0.10), timber),
+        geom.box("tg_heap", (1.80, 1.70, 0.0), (0.90, 0.80, 0.45), stone),
+        geom.arch_doorway("tg_door", (1.15, 0.12, 0.0), 0.55, 0.58, 0.12, M.iron()),
+    ]
+    return geom.join(parts, "tunnelers_guild"), (3, 3)
+
+
+def stables():
+    timber = M.timber(dark=True)
+    thatch = M.thatch()
+    straw = M.cloth("Straw", colour=(0.72, 0.62, 0.28))
+    parts = [
+        geom.box("st_body", (0.15, 0.18, 0.0), (2.70, 2.64, 0.78), timber),
+        geom.gable("st_roof", (0.15, 0.18, 0.78), (2.70, 2.64, 0.62), thatch, overhang=0.18),
+        geom.box("st_door", (1.10, 0.08, 0.0), (0.80, 0.12, 0.70), timber),
+        geom.box("st_straw", (0.40, 1.80, 0.0), (0.70, 0.70, 0.12), straw),
+    ]
+    return geom.join(parts, "stables"), (3, 3)
+
+
+def dog_cage():
+    timber = M.timber(dark=True)
+    iron = M.iron()
+    parts = [
+        geom.box("dc_base", (0.25, 0.30, 0.0), (1.50, 1.40, 0.10), timber),
+        geom.box("dc_post_l", (0.28, 0.32, 0.10), (0.08, 0.08, 0.70), timber),
+        geom.box("dc_post_r", (1.64, 0.32, 0.10), (0.08, 0.08, 0.70), timber),
+        geom.box("dc_post_lb", (0.28, 1.60, 0.10), (0.08, 0.08, 0.70), timber),
+        geom.box("dc_post_rb", (1.64, 1.60, 0.10), (0.08, 0.08, 0.70), timber),
+        geom.box("dc_roof", (0.22, 0.26, 0.80), (1.58, 1.48, 0.08), timber),
+        geom.box("dc_bar", (0.50, 0.30, 0.30), (0.04, 1.40, 0.04), iron),
+        geom.box("dc_bar2", (1.00, 0.30, 0.30), (0.04, 1.40, 0.04), iron),
+        geom.box("dc_bar3", (1.46, 0.30, 0.30), (0.04, 1.40, 0.04), iron),
+    ]
+    return geom.join(parts, "dog_cage"), (2, 2)
+
+
+def maypole():
+    timber = M.timber(dark=True)
+    ribbon = M.cloth("MayRibbon", colour=(0.78, 0.18, 0.22))
+    parts = [
+        geom.box("mp_pole", (0.92, 0.92, 0.0), (0.10, 0.10, 1.55), timber),
+        geom.box("mp_rib1", (0.40, 0.95, 1.20), (1.20, 0.03, 0.04), ribbon),
+        geom.box("mp_rib2", (0.95, 0.40, 1.05), (0.03, 1.20, 0.04), ribbon),
+    ]
+    return geom.join(parts, "maypole"), (2, 2)
+
+
+def dancing_bear():
+    hide = M.cloth("Bear", colour=(0.38, 0.24, 0.12))
+    timber = M.timber(dark=True)
+    parts = [
+        geom.cylinder("db_body", (1.0, 1.0, 0.35), 0.28, 0.55, hide, segments=10),
+        geom.cylinder("db_head", (1.0, 1.0, 0.90), 0.18, 0.28, hide, segments=8),
+        geom.box("db_post", (0.40, 0.90, 0.0), (0.10, 0.10, 1.10), timber),
+    ]
+    return geom.join(parts, "dancing_bear"), (2, 2)
+
+
+def pond():
+    water = M.cloth("Pond", colour=(0.22, 0.42, 0.48))
+    bank = M.plaster("PondBank", tint=(0.42, 0.48, 0.28))
+    parts = [
+        geom.box("pd_bank", (0.10, 0.10, 0.0), (2.80, 2.80, 0.08), bank),
+        geom.cylinder("pd_water", (1.5, 1.5, 0.04), 1.15, 0.06, water, segments=14),
+    ]
+    return geom.join(parts, "pond"), (3, 3)
+
+
+def shrine():
+    stone = M.castle_stone()
+    parts = [
+        geom.box("sh_base", (0.18, 0.22, 0.0), (0.64, 0.56, 0.14), stone),
+        geom.box("sh_body", (0.28, 0.30, 0.14), (0.44, 0.40, 0.55), stone),
+        geom.box("sh_cap", (0.22, 0.24, 0.69), (0.56, 0.52, 0.08), stone),
+    ]
+    return geom.join(parts, "shrine"), (1, 1)
+
+
+def gibbet():
+    timber = M.timber(dark=True)
+    iron = M.iron()
+    parts = [
+        geom.box("gi_post", (0.42, 0.44, 0.0), (0.10, 0.10, 1.35), timber),
+        geom.box("gi_arm", (0.42, 0.44, 1.28), (0.48, 0.10, 0.10), timber),
+        geom.box("gi_cage", (0.70, 0.38, 0.55), (0.22, 0.22, 0.40), iron),
+    ]
+    return geom.join(parts, "gibbet"), (1, 1)
+
+
+def dunking_stool():
+    timber = M.timber(dark=True)
+    parts = [
+        geom.box("ds_post", (0.30, 0.90, 0.0), (0.12, 0.12, 1.10), timber),
+        geom.box("ds_beam", (0.30, 0.90, 1.05), (1.30, 0.10, 0.10), timber),
+        geom.box("ds_seat", (1.20, 0.78, 0.35), (0.40, 0.36, 0.08), timber),
+    ]
+    return geom.join(parts, "dunking_stool"), (2, 2)
+
+
+def stretching_rack():
+    timber = M.timber(dark=True)
+    parts = [
+        geom.box("sr_frame", (0.25, 0.55, 0.0), (1.50, 0.90, 0.12), timber),
+        geom.box("sr_roller_a", (0.30, 0.62, 0.12), (0.16, 0.76, 0.16), timber),
+        geom.box("sr_roller_b", (1.54, 0.62, 0.12), (0.16, 0.76, 0.16), timber),
+    ]
+    return geom.join(parts, "stretching_rack"), (2, 2)
+
+
+def dungeon():
+    stone = M.castle_stone()
+    dark = M.iron()
+    parts = [
+        geom.box("du_body", (0.10, 0.12, 0.0), (1.80, 1.76, 0.95), stone),
+        geom.box("du_grate", (0.70, 0.06, 0.10), (0.60, 0.10, 0.55), dark),
+        geom.box("du_step", (0.55, -0.08, 0.0), (0.90, 0.22, 0.12), stone),
+    ]
+    return geom.join(parts, "dungeon"), (2, 2)
+
+
+def burning_stake():
+    timber = M.timber(dark=True)
+    fire = M.cloth("StakeFire", colour=(0.85, 0.35, 0.08))
+    parts = [
+        geom.box("bs_post", (0.45, 0.45, 0.0), (0.10, 0.10, 1.20), timber),
+        geom.box("bs_pyre", (0.22, 0.22, 0.0), (0.56, 0.56, 0.22), timber),
+        geom.cone("bs_flame", (0.50, 0.50, 0.22), 0.20, 0.40, fire),
+    ]
+    return geom.join(parts, "burning_stake"), (1, 1)
+
+
 REGISTRY.update({
     "stairs": stairs,
     "moat": moat,
@@ -1256,5 +1474,24 @@ REGISTRY.update({
     "statue": statue,
     "gallows": gallows,
     "stocks": stocks,
+    "round_tower": round_tower,
+    "perimeter_turret": perimeter_turret,
+    "drawbridge": drawbridge,
+    "oil_smelter": oil_smelter,
+    "oil_pot": oil_pot,
+    "water_pot": water_pot,
+    "engineers_guild": engineers_guild,
+    "tunnelers_guild": tunnelers_guild,
+    "stables": stables,
+    "dog_cage": dog_cage,
+    "maypole": maypole,
+    "dancing_bear": dancing_bear,
+    "pond": pond,
+    "shrine": shrine,
+    "gibbet": gibbet,
+    "dunking_stool": dunking_stool,
+    "stretching_rack": stretching_rack,
+    "dungeon": dungeon,
+    "burning_stake": burning_stake,
 })
 

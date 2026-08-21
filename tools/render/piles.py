@@ -315,9 +315,22 @@ def _pigs(level):
     return parts
 
 
+def _oil(level):
+    return _pitch(level)
+
+
+def _cows(level):
+    return _pigs(level)
+
+
+def _horses(level):
+    return _pigs(level)
+
+
 _GOODS = {
     "wood": _wood, "stone": _stone, "iron": _iron, "pitch": _pitch,
     "wheat": _wheat, "flour": _flour, "hops": _hops, "ale": _ale, "pigs": _pigs,
+    "oil": _oil, "cows": _cows, "horses": _horses,
 }
 
 

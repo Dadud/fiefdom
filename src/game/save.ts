@@ -12,7 +12,7 @@ import type { MapDef } from './maps';
  * trees have been felled.
  */
 
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
 export const SLOTS = 3;
 
 const KEY = (slot: number) => `fiefdom.save.${slot}`;
@@ -23,6 +23,10 @@ export interface SavedBuilding {
   held: Record<string, number>;
   /** Workshop recipe index. Omitted when the building has one product. */
   r?: number;
+  /** Gate open=1 closed=0. Omitted when the building is not a gate. */
+  o?: 0 | 1;
+  /** Seconds of fire remaining. */
+  a?: number;
 }
 
 export interface SavedSoldier {
@@ -30,6 +34,10 @@ export interface SavedSoldier {
   t: string; side: number; x: number; z: number; hp: number;
   /** Post being manned: building tile plus the exact stand point. */
   g?: [number, number, number, number];
+  /** Stance: 0 aggressive, 1 stand ground, 2 defensive. */
+  k?: 0 | 1 | 2;
+  /** Patrol ends and which way he is walking. */
+  p?: [number, number, number, number, 0 | 1];
 }
 
 export interface SavedAnimal {

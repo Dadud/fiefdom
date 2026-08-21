@@ -2,7 +2,8 @@ import {
   BUILDINGS, BUILD_MENU, PRICES, RATIONS, RATION_LEVELS, TAX_LEVELS,
   RESOURCE_LABELS, ALL_RESOURCES, FOOD_RESOURCES, WEAPON_RESOURCES,
   SOLDIER_TYPES, SOLDIER_ORDER, currentProduction,
-  type RationLevel, type Resource, type SoldierType,
+  STANCES, STANCE_LABEL,
+  type RationLevel, type Resource, type SoldierType, type Stance,
 } from '../game/defs';
 import type { GameState } from '../game/state';
 import type { Placement } from '../game/placement';
@@ -345,6 +346,15 @@ const CSS = `
   #controls .seg { margin-bottom: 6px; }
 }
 
+#minimap {
+  width: 148px; height: 148px; padding: 4px; cursor: pointer;
+  image-rendering: pixelated;
+}
+#minimap canvas { width: 140px; height: 140px; display: block; background: #1a140c; }
+#controls .stance { display: flex; gap: 4px; margin: 4px 0 8px; }
+#controls .stance button { flex: 1; padding: 4px 2px; font-size: 9px; }
+#controls .stance button.on { background: rgba(240,200,105,.22); border-color: var(--gold); color: #fff; }
+
 #ghost { position: absolute; padding: 4px 8px; font-size: 11px; border-radius: 3px;
   background: rgba(24,19,12,.93); border: 1px solid var(--edge);
   transform: translate(-50%, -160%); display: none; white-space: nowrap; }
@@ -378,6 +388,16 @@ export class Hud {
   armyCounts: () => Record<string, number> = () => ({});
   /** How many enemies are on the map, for the alarm in the stats panel. */
   enemyCount: () => number = () => 0;
+  selectionInfo: () => { n: number; stance: Stance | null } = () => ({ n: 0, stance: null });
+  onStance: (s: Stance) => void = () => {};
+  minimapSample: () => {
+    w: number; h: number;
+    buildings: { x: number; z: number; w: number; d: number; enemy: boolean }[];
+    units: { x: number; z: number; enemy: boolean }[];
+    camX: number; camZ: number;
+  } = () => ({ w: 200, h: 200, buildings: [], units: [], camX: 100, camZ: 100 });
+  onMinimapClick: (x: number, z: number) => void = () => {};
+  private miniCv!: HTMLCanvasElement;
 
   constructor(private state: GameState, private placement: Placement) {
     const style = document.createElement('style');
@@ -395,6 +415,7 @@ export class Hud {
     this.rightCol = this.el('div', this.root, '', 'rightcol');
     this.buildRightPanel();
     this.buildControls();
+    this.buildMinimap();
 
     this.notices = document.createElement('div');
     this.notices.id = 'notices';
@@ -563,8 +584,40 @@ export class Hud {
       'Esc cancels building &nbsp; M market &nbsp; T hide panel<br>' +
       '<b>Troops:</b> click select &nbsp; <b>shift-drag</b> box<br>' +
       'double-click all of a kind &nbsp; right-click move<br>' +
-      'right-click your <b>wall or tower</b> to man it<br>' +
+      '<b>shift-right-click</b> attack-move &nbsp; <b>P</b> patrol<br>' +
+      'right-click your <b>wall</b> (needs stairs) to man it<br>' +
+      'click a <b>gate</b> to open or close it<br>' +
+      '<b>Z/X/V</b> stance &nbsp; <b>C</b> repair &nbsp; <b>X</b> demolish<br>' +
       '<b>F</b> lights your pitch ditches &nbsp; <b>Esc</b> pause / save';
+
+    this.el('div', this.controls, 'lbl').textContent = 'Stance';
+    const st = this.el('div', this.controls, 'stance');
+    for (const s of STANCES) {
+      const b = document.createElement('button');
+      b.dataset.stance = s;
+      b.textContent = STANCE_LABEL[s];
+      b.onclick = () => this.onStance(s);
+      st.appendChild(b);
+    }
+  }
+
+  private buildMinimap(): void {
+    const wrap = this.el('div', this.leftCol, 'panel', 'minimap');
+    this.miniCv = document.createElement('canvas');
+    this.miniCv.width = 140;
+    this.miniCv.height = 140;
+    wrap.appendChild(this.miniCv);
+    // Sit under the stats, above the build menu. Appending would land it
+    // below the auto-margined build wrap and overflow the window.
+    const buildwrap = this.leftCol.querySelector('#buildwrap');
+    if (buildwrap) this.leftCol.insertBefore(wrap, buildwrap);
+    this.miniCv.addEventListener('click', e => {
+      const r = this.miniCv.getBoundingClientRect();
+      const nx = (e.clientX - r.left) / r.width;
+      const nz = (e.clientY - r.top) / r.height;
+      const sample = this.minimapSample();
+      this.onMinimapClick(nx * sample.w, nz * sample.h);
+    });
   }
 
   /**
@@ -586,6 +639,12 @@ export class Hud {
       { from: 'siege_camp', title: 'Siege',
         warn: 'Build a siege camp to make engines.',
         role: 'nosiege' },
+      { from: 'engineers_guild', title: "Engineer's Guild",
+        warn: "Build an engineer's guild for ladders, towers and shields.",
+        role: 'noeng' },
+      { from: 'tunnelers_guild', title: "Tunneler's Guild",
+        warn: "Build a tunneler's guild to undermine walls.",
+        role: 'notun' },
     ];
 
     for (const sec of sections) {
@@ -852,6 +911,9 @@ export class Hud {
       'gold', 'wood', 'stone', 'iron', 'pitch', 'wheat', 'flour',
       'bread', 'cheese', 'apples', 'meat', 'hops', 'ale', 'pigs',
     ];
+    for (const r of ['oil', 'cows', 'horses'] as Resource[]) {
+      if (s.stock[r] > 0) shown.push(r);
+    }
     for (const r of WEAPON_RESOURCES) if (s.stock[r] > 0) shown.push(r);
     this.topbar.innerHTML = shown.map(r => {
       const n = r === 'gold' ? Math.floor(s.gold) : s.stock[r as Resource];
@@ -1038,6 +1100,12 @@ export class Hud {
       const hasMercs = s.buildings.some(b => b.name === 'mercenary_post');
       const nomercs = panel.querySelector('[data-role="nomercs"]') as HTMLElement;
       if (nomercs) nomercs.style.display = hasMercs ? 'none' : '';
+      const hasEng = s.buildings.some(b => b.name === 'engineers_guild');
+      const noeng = panel.querySelector('[data-role="noeng"]') as HTMLElement;
+      if (noeng) noeng.style.display = hasEng ? 'none' : '';
+      const hasTun = s.buildings.some(b => b.name === 'tunnelers_guild');
+      const notun = panel.querySelector('[data-role="notun"]') as HTMLElement;
+      if (notun) notun.style.display = hasTun ? 'none' : '';
       const counts = this.armyCounts();
       let total = 0;
       for (const el of Array.from(panel.querySelectorAll('[data-count]'))) {
@@ -1056,11 +1124,16 @@ export class Hud {
           .map(([r]) => RESOURCE_LABELS[r as Resource]);
         const needHall = t.from === 'siege_camp' ? 'Build a siege camp first'
           : t.from === 'mercenary_post' ? 'Build a mercenary post first'
+          : t.from === 'engineers_guild' ? "Build an engineer's guild first"
+          : t.from === 'tunnelers_guild' ? "Build a tunneler's guild first"
           : 'Build a barracks first';
+        const store = t.from === 'barracks' ? ' in the armoury'
+          : t.from === 'keep' || t.from === 'dog_cage' ? ''
+          : '';
         const why = !src ? needHall
           : s.idle < 1 ? 'No idle peasant to take up arms'
           : s.gold < t.gold ? 'Not enough gold'
-          : missing.length ? `Need ${missing.join(' and ')} in the armoury`
+          : missing.length ? `Need ${missing.join(' and ')}${store}`
           : '';
         b.classList.toggle('poor', why !== '');
         b.title = why || t.description;
@@ -1069,11 +1142,40 @@ export class Hud {
       if (tot) tot.textContent = String(total);
     }
 
+    for (const b of Array.from(this.controls.querySelectorAll('[data-stance]'))) {
+      const el = b as HTMLElement;
+      const info = this.selectionInfo();
+      el.classList.toggle('on', info.n > 0 && info.stance === el.dataset.stance);
+    }
+
+    this.paintMinimap();
+
     // notices
     const live = s.notices.filter(n => s.elapsed - n.at < 6);
     this.notices.innerHTML = live.map(
       n => `<div class="${n.kind}">${n.text}</div>`).join('');
 
     void RATIONS;
+  }
+
+  private paintMinimap(): void {
+    const sample = this.minimapSample();
+    const ctx = this.miniCv.getContext('2d');
+    if (!ctx) return;
+    const W = this.miniCv.width, H = this.miniCv.height;
+    ctx.fillStyle = '#24180e';
+    ctx.fillRect(0, 0, W, H);
+    const sx = W / sample.w, sy = H / sample.h;
+    for (const b of sample.buildings) {
+      ctx.fillStyle = b.enemy ? '#8a3a32' : '#c4a260';
+      ctx.fillRect(b.x * sx, b.z * sy, Math.max(1, b.w * sx), Math.max(1, b.d * sy));
+    }
+    for (const u of sample.units) {
+      ctx.fillStyle = u.enemy ? '#e2794f' : '#8fbf6a';
+      ctx.fillRect(u.x * sx - 1, u.z * sy - 1, 2, 2);
+    }
+    ctx.strokeStyle = 'rgba(240,200,105,.7)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(sample.camX * sx - 8, sample.camZ * sy - 6, 16, 12);
   }
 }

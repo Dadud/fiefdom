@@ -25,6 +25,12 @@ export interface PlacedBuilding {
   hp: number;
   /** Which recipe a workshop is set to. Ignored when the building has one product. */
   recipe: number;
+  /** Gatehouses and drawbridges: true is a hole, false is a wall. */
+  open: boolean;
+  /** Seconds of fire left on a wooden building. 0 is out. */
+  ablaze: number;
+  /** Seconds until an oil pot can dump again. */
+  cool: number;
 }
 
 export interface Notice {
@@ -450,8 +456,13 @@ export class GameState {
   addBuilding(name: string, x: number, z: number): PlacedBuilding {
     const def = BUILDINGS[name];
     const b: PlacedBuilding = {
-      id: this.nextId++, name, def, x, z, staff: 0, held: {}, hp: buildingHp(def),
+      id: this.nextId++, name, def, x, z,       staff: 0,
+      held: {},
+      hp: buildingHp(def),
       recipe: 0,
+      open: def.gate ? true : false,
+      ablaze: 0,
+      cool: 0,
     };
     this.buildings.push(b);
     return b;
