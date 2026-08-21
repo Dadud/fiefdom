@@ -1,5 +1,5 @@
 import type { GameState, PlacedBuilding } from './state';
-import { isFood, DEPOT_BATCH, type Resource } from './defs';
+import { currentProduction, storeOf, storeLabel, isFood, DEPOT_BATCH, type Resource, type Store } from './defs';
 import type { PathNode } from './pathfind';
 
 export type WorkerState =
@@ -8,7 +8,7 @@ export type WorkerState =
   | 'returning'   // walking back to the workplace, possibly with inputs
   | 'toWork'      // walking out to the work spot (tree, rock face, field)
   | 'working'     // producing
-  | 'toStore';    // carrying output to stockpile or granary
+  | 'toStore';    // carrying output to its store
 
 export interface Worker {
   id: number;
@@ -61,7 +61,7 @@ export function totalHeld(b: PlacedBuilding): number {
 export interface WorkerWorld {
   heightAt(x: number, z: number): number;
   /** Nearest store building of the given kind, or null if none exists. */
-  nearestStore(kind: 'stockpile' | 'granary', x: number, z: number): PlacedBuilding | null;
+  nearestStore(kind: Store, x: number, z: number): PlacedBuilding | null;
   /**
    * Where this worker goes to do its job.
    *
@@ -233,7 +233,7 @@ export class WorkerPool {
         this.updateStocker(w, b, b.def.stocks, dt);
         continue;
       }
-      const prod = b.def.produces;
+      const prod = currentProduction(b);
       if (!prod) { w.state = 'idle'; continue; }
 
       switch (w.state) {
@@ -255,12 +255,12 @@ export class WorkerPool {
           // the player sees the DOWNSTREAM workshop "waiting for materials"
           // (the bakery, when it is really the mill that cannot store flour)
           // and has no way to trace that back to the store being full.
-          const outStore = isFood(prod.output) ? 'granary' : 'stockpile';
+          const outStore = storeOf(prod.output);
           if (this.state.hasStore(outStore)
               && this.state.roomFor(prod.output) < prod.amount) {
             w.timer = 3;
             this.state.notify(
-              `${outStore === 'granary' ? 'The granary' : 'The stockpile'} is full` +
+              `The ${storeLabel(outStore)} is full` +
               ` — ${b.def.label} has stopped`, 'warn');
             break;
           }
@@ -344,7 +344,7 @@ export class WorkerPool {
         }
 
         case 'working': {
-          w.timer -= dt;
+          w.timer -= dt * this.state.labourEfficiency;
           w.phase += dt;   // the work animation needs to advance too
           if (w.timer > 0) break;
           if (prod.inputs) {
@@ -357,13 +357,15 @@ export class WorkerPool {
           this.world.harvest(b, w);
           w.carrying = prod.output;
           w.carryAmount = prod.amount;
-          const kind = isFood(prod.output) ? 'granary' : 'stockpile';
-          const store = this.world.nearestDrop(kind, w.x, w.z);
+          const kind = storeOf(prod.output);
+          const store = kind === 'armoury'
+            ? this.world.nearestStore(kind, w.x, w.z)
+            : this.world.nearestDrop(kind, w.x, w.z);
           if (!store) {
             this.state.notify(
-              kind === 'granary'
-                ? 'You need a granary to store food'
-                : 'You need a stockpile to store goods', 'warn');
+              kind === 'granary' ? 'You need a granary to store food'
+              : kind === 'armoury' ? 'You need an armoury to store weapons'
+              : 'You need a stockpile to store goods', 'warn');
             w.carrying = null;
             w.state = 'idle';
             w.timer = 3;

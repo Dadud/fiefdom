@@ -1027,3 +1027,328 @@ REGISTRY.update({
     "tower": tower,
     "gatehouse": gatehouse,
 })
+
+
+# ---------------------------------------------------------------------------
+# Stronghold systems: weapons, religion, fear, castle extras
+#
+# Each builder is a silhouette first -- at 45 px per tile the details that
+# survive are height, roof pitch and a couple of props. Names below are the
+# game's building ids and must stay in lockstep with BUILDINGS in defs.ts.
+# ---------------------------------------------------------------------------
+
+def stairs():
+    """A 1x1 stair flight onto the wall-walk."""
+    stone = M.castle_stone()
+    parts = [geom.box("st_base", (0.05, 0.05, 0.0), (0.90, 0.90, 0.12), stone)]
+    for i in range(5):
+        t = i / 5.0
+        parts.append(geom.box(f"st_step_{i}", (0.10, 0.08 + t * 0.62, i * 0.14),
+                              (0.80, 0.22, 0.14), stone))
+    parts += geom.crenellate("st_cr", (0.0, 0.72), 1.0, 0.28, stone,
+                             merlon=0.22, gap=0.16, height=0.16, thickness=0.12, z=0.72)
+    return geom.join(parts, "stairs"), (1, 1)
+
+
+def moat():
+    """A 1x1 flooded ditch. Dark water in a cut bank."""
+    water, nt, bsdf = M._new("MoatWater")
+    M._set(bsdf, "Base Color", (0.12, 0.22, 0.28, 1.0))
+    M._set(bsdf, "Roughness", 0.18)
+    bank = M.rough_stone("MoatBank")
+    parts = [
+        geom.box("mo_bank", (0.0, 0.0, 0.0), (1.0, 1.0, 0.10), bank),
+        geom.box("mo_water", (0.08, 0.08, 0.02), (0.84, 0.84, 0.06), water),
+    ]
+    return geom.join(parts, "moat"), (1, 1)
+
+
+def killing_pit():
+    """A 1x1 spike pit, lightly boarded so it reads as a trap not a hole."""
+    dark = M.timber(dark=True)
+    steel = M.iron()
+    soil = M.plaster("PitSoil", tint=(0.28, 0.20, 0.12))
+    parts = [geom.box("kp_hole", (0.12, 0.12, 0.0), (0.76, 0.76, 0.04), soil)]
+    for i in range(4):
+        x = 0.28 + (i % 2) * 0.36
+        y = 0.28 + (i // 2) * 0.36
+        parts.append(geom.cone(f"kp_spike_{i}", (x, y, 0.04), 0.05, 0.28, steel))
+    parts.append(geom.box("kp_plank_a", (0.10, 0.42, 0.22), (0.80, 0.08, 0.04), dark))
+    parts.append(geom.box("kp_plank_b", (0.42, 0.10, 0.26), (0.08, 0.80, 0.04), dark))
+    return geom.join(parts, "killing_pit"), (1, 1)
+
+
+def lookout_tower():
+    """A slimmer 2x2 tower -- same family as tower(), shorter and cheaper."""
+    stone = M.castle_stone()
+    rough = M.rough_stone("LookoutFoot")
+    parts = [
+        geom.box("lt_plinth", (0.10, 0.10, 0.0), (1.80, 1.80, 0.14), rough),
+        geom.box("lt_body", (0.22, 0.22, 0.0), (1.56, 1.56, 1.35), stone),
+        geom.box("lt_deck", (0.12, 0.12, 1.35), (1.76, 1.76, 0.08), stone),
+    ]
+    parts += geom.crenellate("lt_cr", (0.12, 0.12), 1.76, 1.76, stone,
+                             merlon=0.22, gap=0.18, height=0.22, thickness=0.14, z=1.43)
+    return geom.join(parts, "lookout_tower"), (2, 2)
+
+
+def _workshop(name, w, d, colour, rack=None):
+    """Shared timber workshop: open front, workbench, optional rack of product."""
+    wall = M.plaster(tint=colour)
+    roof = M.thatch()
+    timber = M.timber(dark=True)
+    plank = M.timber()
+    parts = [
+        geom.box(f"{name}_back", (0.16, 1.10, 0.0), (w - 0.32, 0.16, 0.88), wall),
+        geom.box(f"{name}_l", (0.16, 0.28, 0.0), (0.14, 0.84, 0.80), wall),
+        geom.box(f"{name}_r", (w - 0.30, 0.28, 0.0), (0.14, 0.84, 0.80), wall),
+        geom.gable(f"{name}_roof", (0.10, 0.20, 0.84), (w - 0.20, 1.12, 0.44),
+                   roof, overhang=0.14),
+        geom.box(f"{name}_bench", (0.40, 0.40, 0.0), (w - 0.90, 0.36, 0.48), plank),
+    ]
+    for px in (0.20, w - 0.30):
+        parts.append(geom.box(f"{name}_post", (px, 0.24, 0.0), (0.10, 0.10, 0.86), timber))
+    if rack:
+        for i, (bx, by, bw, bd, bh, mat) in enumerate(rack):
+            parts.append(geom.box(f"{name}_rack_{i}", (bx, by, 0.48), (bw, bd, bh), mat))
+    return geom.join(parts, name), (2, 2)
+
+
+def fletcher():
+    timber = M.timber()
+    return _workshop("fletcher", 2.0, 2.0, (0.74, 0.66, 0.52),
+                     rack=[(0.50, 0.46, 0.70, 0.08, 0.06, timber),
+                           (0.55, 0.50, 0.08, 0.08, 0.55, timber),
+                           (0.78, 0.50, 0.08, 0.08, 0.50, timber),
+                           (1.00, 0.50, 0.08, 0.08, 0.58, timber)])
+
+
+def poleturner():
+    timber = M.timber(dark=True)
+    return _workshop("poleturner", 2.0, 2.0, (0.70, 0.62, 0.48),
+                     rack=[(0.48, 0.44, 0.90, 0.10, 0.08, timber),
+                           (0.55, 0.48, 0.06, 0.06, 0.70, timber),
+                           (0.80, 0.48, 0.06, 0.06, 0.78, timber),
+                           (1.05, 0.48, 0.06, 0.06, 0.66, timber)])
+
+
+def blacksmith():
+    stone = M.castle_stone()
+    dark = M.timber(dark=True)
+    steel = M.iron()
+    roof = M.thatch()
+    parts = [
+        geom.box("bs_body", (0.14, 0.30, 0.0), (1.72, 1.50, 0.78), stone),
+        geom.gable("bs_roof", (0.14, 0.30, 0.78), (1.72, 1.50, 0.50), roof, overhang=0.14),
+        geom.arch_doorway("bs_door", (0.78, 0.22, 0.0), 0.42, 0.58, 0.10, dark),
+        geom.box("bs_hearth", (1.20, 1.10, 0.0), (0.46, 0.46, 0.42), stone),
+        geom.box("bs_anvil", (0.55, 0.70, 0.48), (0.36, 0.18, 0.16), steel),
+        geom.cylinder("bs_chimney", (1.42, 1.32, 0.78), 0.10, 0.55, stone, segments=8),
+    ]
+    return geom.join(parts, "blacksmith"), (2, 2)
+
+
+def tanner():
+    hide = M.plaster("Hide", tint=(0.55, 0.38, 0.22))
+    return _workshop("tanner", 2.0, 2.0, (0.68, 0.58, 0.44),
+                     rack=[(0.48, 0.42, 0.28, 0.40, 0.04, hide),
+                           (0.82, 0.42, 0.28, 0.40, 0.04, hide),
+                           (1.16, 0.42, 0.28, 0.40, 0.04, hide)])
+
+
+def armourer():
+    steel = M.iron()
+    stone = M.castle_stone()
+    roof = M.thatch()
+    dark = M.timber(dark=True)
+    parts = [
+        geom.box("ar_body", (0.12, 0.28, 0.0), (1.76, 1.52, 0.82), stone),
+        geom.gable("ar_roof", (0.12, 0.28, 0.82), (1.76, 1.52, 0.48), roof, overhang=0.14),
+        geom.arch_doorway("ar_door", (0.76, 0.20, 0.0), 0.44, 0.60, 0.10, dark),
+        geom.box("ar_dummy", (1.35, 0.70, 0.0), (0.22, 0.18, 0.70), steel),
+        geom.box("ar_helm", (1.36, 0.71, 0.70), (0.20, 0.16, 0.16), steel),
+    ]
+    return geom.join(parts, "armourer"), (2, 2)
+
+
+def armoury():
+    """Stone warehouse with weapon racks -- the finished-arms store."""
+    stone = M.castle_stone()
+    roof = M.timber("ArmouryRoof", dark=True)
+    dark = M.timber(dark=True)
+    steel = M.iron()
+    parts = [
+        geom.box("ay_body", (0.12, 0.20, 0.0), (2.76, 2.60, 1.10), stone),
+        geom.gable("ay_roof", (0.12, 0.20, 1.10), (2.76, 2.60, 0.58), roof, overhang=0.16),
+        geom.arch_doorway("ay_door", (1.15, 0.12, 0.0), 0.70, 0.82, 0.12, dark),
+    ]
+    for i in range(4):
+        parts.append(geom.box(f"ay_rack_{i}", (0.35 + i * 0.60, 1.80, 0.20),
+                              (0.10, 0.50, 0.70), dark))
+        parts.append(geom.box(f"ay_blade_{i}", (0.32 + i * 0.60, 1.92, 0.40),
+                              (0.16, 0.08, 0.42), steel))
+    return geom.join(parts, "armoury"), (3, 3)
+
+
+def mercenary_post():
+    """Open yard with a striped tent -- hired swords, not drilled men."""
+    canvas = M.cloth("MercCanvas", colour=(0.72, 0.62, 0.42))
+    stripe = M.cloth("MercStripe", colour=(0.50, 0.16, 0.12))
+    dark = M.timber(dark=True)
+    sand = M.plaster("MercYard", tint=(0.62, 0.52, 0.36))
+    parts = [geom.box("mp_yard", (0.08, 0.08, 0.0), (2.84, 2.84, 0.06), sand)]
+    for (px, py) in ((0.55, 0.70), (2.30, 0.70), (0.55, 2.20), (2.30, 2.20)):
+        parts.append(geom.box(f"mp_pole_{px}", (px, py, 0.06), (0.08, 0.08, 1.15), dark))
+    parts.append(geom.box("mp_roof", (0.40, 0.55, 1.18), (2.20, 1.80, 0.08), canvas))
+    for i in range(3):
+        parts.append(geom.box(f"mp_stripe_{i}", (0.40 + i * 0.74, 0.55, 1.26),
+                              (0.28, 1.80, 0.03), stripe))
+    parts.append(geom.box("mp_chest", (1.20, 1.30, 0.06), (0.55, 0.38, 0.32), dark))
+    return geom.join(parts, "mercenary_post"), (3, 3)
+
+
+def chapel():
+    stone = M.castle_stone()
+    roof = M.thatch()
+    dark = M.timber(dark=True)
+    parts = [
+        geom.box("ch_nave", (0.18, 0.22, 0.0), (1.64, 1.56, 0.82), stone),
+        geom.gable("ch_roof", (0.18, 0.22, 0.82), (1.64, 1.56, 0.58), roof, overhang=0.14),
+        geom.arch_doorway("ch_door", (0.78, 0.14, 0.0), 0.40, 0.62, 0.10, dark),
+        geom.box("ch_spire", (0.90, 1.40, 0.82), (0.20, 0.20, 0.70), stone),
+    ]
+    return geom.join(parts, "chapel"), (2, 2)
+
+
+def church():
+    stone = M.castle_stone()
+    roof = M.thatch()
+    dark = M.timber(dark=True)
+    parts = [
+        geom.box("ck_nave", (0.20, 0.30, 0.0), (2.60, 2.40, 1.05), stone),
+        geom.gable("ck_roof", (0.20, 0.30, 1.05), (2.60, 2.40, 0.70), roof, overhang=0.18),
+        geom.arch_doorway("ck_door", (1.15, 0.20, 0.0), 0.70, 0.85, 0.12, dark),
+        geom.box("ck_tower", (2.05, 1.85, 0.0), (0.70, 0.70, 1.85), stone),
+        geom.box("ck_spire", (2.22, 2.02, 1.85), (0.36, 0.36, 0.65), stone),
+    ]
+    return geom.join(parts, "church"), (3, 3)
+
+
+def cathedral():
+    stone = M.castle_stone()
+    roof = M.thatch()
+    dark = M.timber(dark=True)
+    banner = M.cloth("CathBanner", colour=(0.55, 0.12, 0.14))
+    parts = [
+        geom.box("ca_nave", (0.10, 0.20, 0.0), (2.80, 2.60, 1.25), stone),
+        geom.gable("ca_roof", (0.10, 0.20, 1.25), (2.80, 2.60, 0.78), roof, overhang=0.18),
+        geom.arch_doorway("ca_door", (1.10, 0.10, 0.0), 0.80, 0.95, 0.14, dark),
+        geom.box("ca_tower_l", (0.15, 2.00, 0.0), (0.70, 0.70, 2.15), stone),
+        geom.box("ca_tower_r", (2.15, 2.00, 0.0), (0.70, 0.70, 2.15), stone),
+        geom.box("ca_pole", (0.42, 2.28, 2.15), (0.08, 0.08, 0.55), dark),
+        geom.box("ca_flag", (0.50, 2.30, 2.35), (0.36, 0.03, 0.28), banner),
+    ]
+    return geom.join(parts, "cathedral"), (3, 3)
+
+
+def well():
+    stone = M.castle_stone()
+    timber = M.timber(dark=True)
+    water, nt, bsdf = M._new("WellWater")
+    M._set(bsdf, "Base Color", (0.18, 0.28, 0.34, 1.0))
+    M._set(bsdf, "Roughness", 0.22)
+    parts = [
+        geom.cylinder("we_kerb", (1.0, 1.0, 0.0), 0.42, 0.28, stone, segments=14),
+        geom.cylinder("we_water", (1.0, 1.0, 0.10), 0.32, 0.08, water, segments=12),
+        geom.box("we_post_l", (0.62, 0.92, 0.28), (0.08, 0.08, 0.70), timber),
+        geom.box("we_post_r", (1.30, 0.92, 0.28), (0.08, 0.08, 0.70), timber),
+        geom.box("we_beam", (0.60, 0.92, 0.96), (0.80, 0.08, 0.08), timber),
+        geom.cylinder("we_bucket", (1.0, 1.0, 0.55), 0.10, 0.14, timber, segments=8),
+    ]
+    return geom.join(parts, "well"), (2, 2)
+
+
+def apothecary():
+    wall = M.plaster(tint=(0.78, 0.72, 0.62))
+    roof = M.thatch()
+    dark = M.timber(dark=True)
+    cloth = M.cloth("Herb", colour=(0.28, 0.48, 0.22))
+    parts = [
+        geom.box("ap_body", (0.16, 0.22, 0.0), (1.68, 1.56, 0.76), wall),
+        geom.gable("ap_roof", (0.16, 0.22, 0.76), (1.68, 1.56, 0.52), roof, overhang=0.14),
+        geom.arch_doorway("ap_door", (0.78, 0.14, 0.0), 0.40, 0.56, 0.09, dark),
+        geom.box("ap_sign", (0.30, 0.12, 0.62), (0.28, 0.04, 0.22), cloth),
+    ]
+    return geom.join(parts, "apothecary"), (2, 2)
+
+
+def garden():
+    hedge = M.plaster("Hedge", tint=(0.28, 0.46, 0.18))
+    path = M.plaster("GardenPath", tint=(0.62, 0.54, 0.38))
+    flower = M.cloth("Flower", colour=(0.70, 0.22, 0.28))
+    parts = [geom.box("gd_path", (1.20, 0.20, 0.0), (0.60, 2.60, 0.04), path)]
+    for i, (x, y) in enumerate(((0.25, 0.30), (0.25, 1.20), (0.25, 2.10),
+                                (2.05, 0.30), (2.05, 1.20), (2.05, 2.10))):
+        parts.append(geom.box(f"gd_hedge_{i}", (x, y, 0.0), (0.70, 0.70, 0.28), hedge))
+        parts.append(geom.cylinder(f"gd_fl_{i}", (x + 0.35, y + 0.35, 0.28),
+                                   0.08, 0.16, flower, segments=6))
+    return geom.join(parts, "garden"), (3, 3)
+
+
+def statue():
+    stone = M.castle_stone()
+    plinth = M.rough_stone("StatuePlinth")
+    parts = [
+        geom.box("st_plinth", (0.45, 0.45, 0.0), (1.10, 1.10, 0.28), plinth),
+        geom.box("st_body", (0.75, 0.78, 0.28), (0.50, 0.44, 0.85), stone),
+        geom.box("st_head", (0.82, 0.84, 1.13), (0.36, 0.32, 0.28), stone),
+    ]
+    return geom.join(parts, "statue"), (2, 2)
+
+
+def gallows():
+    timber = M.timber(dark=True)
+    rope = M.cloth("GallowsRope", colour=(0.42, 0.34, 0.22))
+    parts = [
+        geom.box("ga_deck", (0.20, 0.40, 0.0), (1.60, 1.20, 0.18), timber),
+        geom.box("ga_post_l", (0.35, 0.90, 0.18), (0.12, 0.12, 1.25), timber),
+        geom.box("ga_post_r", (1.53, 0.90, 0.18), (0.12, 0.12, 1.25), timber),
+        geom.box("ga_beam", (0.35, 0.90, 1.40), (1.30, 0.12, 0.12), timber),
+        geom.box("ga_rope", (0.95, 0.94, 0.85), (0.04, 0.04, 0.55), rope),
+    ]
+    return geom.join(parts, "gallows"), (2, 2)
+
+
+def stocks():
+    timber = M.timber(dark=True)
+    parts = [
+        geom.box("sk_posts", (0.55, 0.70, 0.0), (0.12, 0.12, 0.70), timber),
+        geom.box("sk_posts_r", (1.33, 0.70, 0.0), (0.12, 0.12, 0.70), timber),
+        geom.box("sk_board", (0.50, 0.62, 0.55), (1.00, 0.28, 0.12), timber),
+    ]
+    return geom.join(parts, "stocks"), (2, 2)
+
+
+REGISTRY.update({
+    "stairs": stairs,
+    "moat": moat,
+    "killing_pit": killing_pit,
+    "lookout_tower": lookout_tower,
+    "fletcher": fletcher,
+    "poleturner": poleturner,
+    "blacksmith": blacksmith,
+    "tanner": tanner,
+    "armourer": armourer,
+    "armoury": armoury,
+    "mercenary_post": mercenary_post,
+    "chapel": chapel,
+    "church": church,
+    "cathedral": cathedral,
+    "well": well,
+    "apothecary": apothecary,
+    "garden": garden,
+    "statue": statue,
+    "gallows": gallows,
+    "stocks": stocks,
+})
+
