@@ -154,3 +154,39 @@ export function footprintOf(name: string): [number, number] {
 export function defOf(name: string): BuildingDef | undefined {
   return BUILDINGS[name];
 }
+
+/**
+ * Assertions for the castle verbs. Run from boot and from the verify script
+ * so a broken stair rule cannot ship as a silent decoration.
+ */
+export function verifyCastleRules(): string[] {
+  const err: string[] = [];
+  const wall = (x: number, z: number) => ({ name: 'wall', x, z });
+  const stairs = (x: number, z: number) => ({ name: 'stairs', x, z });
+  const tower = (x: number, z: number) => ({ name: 'tower', x, z });
+
+  if (wallHasAccess([wall(5, 5)], 5, 5)) {
+    err.push('a bare stretch of curtain must not be manned from the ground');
+  }
+  if (!wallHasAccess([wall(5, 5), stairs(6, 5)], 5, 5)) {
+    err.push('stairs next to a wall must open that wall');
+  }
+  if (!wallHasAccess([wall(5, 5), tower(6, 5)], 5, 5)) {
+    err.push('a tower contains stairs and must open the wall it touches');
+  }
+  if (wallHasAccess([wall(5, 5), stairs(8, 5)], 5, 5)) {
+    err.push('a gap in the curtain must keep the far side closed');
+  }
+
+  const along = wallPath([wall(0, 0), wall(1, 0), wall(2, 0)], 0, 0, 2, 0);
+  if (!along || along.length < 3) {
+    err.push('posted men must be able to walk a connected run of wall');
+  }
+  if (wallPath([wall(0, 0), wall(2, 0)], 0, 0, 2, 0)) {
+    err.push('a broken curtain must not offer a battlement path');
+  }
+  if (!canGarrison('stairs') || !canGarrison('wall') || !canGarrison('keep')) {
+    err.push('stairs, wall and keep must be garrisonable');
+  }
+  return err;
+}

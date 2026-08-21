@@ -1,6 +1,6 @@
 import {
   SOLDIER_TYPES, GARRISON_RANGE_BONUS, RANGED_THRESHOLD, type SoldierType,
-  type Stance,
+  type Stance, missileOf, MISSILE_SPEED, MISSILE_SPEED_STONE,
 } from './defs';
 import type { PathNode } from './pathfind';
 
@@ -77,7 +77,21 @@ export interface Soldier {
   wallWalk: boolean;
 }
 
-/** What a siege engine has found to knock down. */
+/** A missile in the air. Damage is applied on arrival, not at the loosing. */
+export interface Shot {
+  x: number;
+  z: number;
+  tx: number;
+  tz: number;
+  speed: number;
+  damage: number;
+  /** Soldier id, or null when this is a stone at a building. */
+  targetId: number | null;
+  siege: SiegeTarget | null;
+  kind: 'arrow' | 'bolt' | 'stone';
+  /** Extra height so wall-archers' arrows start on the walkway. */
+  lift: number;
+}
 export interface SiegeTarget {
   /** Closest point on the building, for closing the distance. */
   x: number;
@@ -129,6 +143,7 @@ const SWING_TIME = 0.45;
  */
 export class Army {
   soldiers: Soldier[] = [];
+  shots: Shot[] = [];
   private nextId = 1;
   /** Set by update() so the caller can report losses. */
   lastFallen: Soldier[] = [];
@@ -264,6 +279,14 @@ export class Army {
 
   /** Route one unit to a point. Returns false if there is no way there. */
   send(s: Soldier, x: number, z: number): boolean {
+    // Tunnelers go under the wall. Ground A* treats masonry as solid, which
+    // is the whole point of hiring one -- he does not walk around the curtain.
+    if (s.def.tunnel) {
+      s.path = [{ x, z }];
+      s.tx = x; s.tz = z;
+      s.moving = true;
+      return true;
+    }
     const target = this.nearestFree(x, z);
     const route = this.world.findPath(s.x, s.z, target.x, target.z);
     if (!route) return false;
@@ -460,7 +483,17 @@ export class Army {
           s.heading = Math.atan2(t.z - s.z, t.x - s.x);
           if (s.cooldown <= 0) {
             const roll = s.def.damage * (0.85 + Math.random() * 0.3);
-            wallBlows.push({ t, amount: Math.max(1, Math.round(roll)) });
+            const amount = Math.max(1, Math.round(roll));
+            const kind = missileOf(s.type);
+            if (kind) {
+              this.shots.push({
+                x: s.x, z: s.z, tx: t.x, tz: t.z,
+                speed: MISSILE_SPEED_STONE, damage: amount,
+                targetId: null, siege: t, kind, lift: 0.8,
+              });
+            } else {
+              wallBlows.push({ t, amount });
+            }
             s.cooldown = s.def.cooldown;
             s.swing = SWING_TIME;
           }
@@ -489,12 +522,19 @@ export class Army {
         s.moving = false;
         s.path = [];
         if (s.cooldown <= 0 && s.def.damage > 0) {
-          // A little spread on every blow. With simultaneous resolution and no
-          // variance, two identical units ALWAYS kill each other on the same
-          // tick -- correct, but it makes every even fight play out identically
-          // and reads as the simulation being stuck rather than fair.
           const roll = s.def.damage * (0.85 + Math.random() * 0.3);
-          blows.push({ on: foe, amount: Math.max(1, Math.round(roll)) });
+          const amount = Math.max(1, Math.round(roll));
+          const kind = missileOf(s.type);
+          if (kind) {
+            this.shots.push({
+              x: s.x, z: s.z, tx: foe.x, tz: foe.z,
+              speed: kind === 'stone' ? MISSILE_SPEED_STONE : MISSILE_SPEED,
+              damage: amount, targetId: foe.id, siege: null, kind,
+              lift: s.garrison ? 1.2 : 0.55,
+            });
+          } else {
+            blows.push({ on: foe, amount });
+          }
           s.cooldown = s.def.cooldown;
           s.swing = SWING_TIME;
         }
@@ -518,6 +558,7 @@ export class Army {
       if (s.hp <= 0 || !s.moving || engaged.has(s.id)) continue;
       if (s.garrison && !s.wallWalk) continue;
       const going = s.wallWalk ? 0.9
+        : s.def.tunnel ? 0.55
         : (this.world.groundSpeed?.(s.x, s.z, !!s.def.siege) ?? 1);
       let budget = s.def.speed * going * dt;
       while (budget > 0) {
@@ -555,6 +596,8 @@ export class Army {
       }
     }
 
+    this.flyShots(dt);
+
     const fallen = this.soldiers.filter(s => s.hp <= 0);
     if (fallen.length) {
       this.lastFallen = fallen;
@@ -562,6 +605,35 @@ export class Army {
       for (const s of this.soldiers) {
         if (s.target !== null && fallen.some(f => f.id === s.target)) s.target = null;
       }
+    }
+  }
+
+  /** Advance missiles and land the ones that have arrived. */
+  private flyShots(dt: number): void {
+    const landed: Shot[] = [];
+    const left: Shot[] = [];
+    for (const sh of this.shots) {
+      const dx = sh.tx - sh.x, dz = sh.tz - sh.z;
+      const dist = Math.hypot(dx, dz);
+      const step = sh.speed * dt;
+      if (dist <= step || dist < 0.08) {
+        sh.x = sh.tx; sh.z = sh.tz;
+        landed.push(sh);
+        continue;
+      }
+      sh.x += (dx / dist) * step;
+      sh.z += (dz / dist) * step;
+      left.push(sh);
+    }
+    this.shots = left;
+    for (const sh of landed) {
+      if (sh.siege) { sh.siege.hit(sh.damage); continue; }
+      if (sh.targetId === null) continue;
+      const on = this.byId(sh.targetId);
+      if (!on || on.hp <= 0) continue;
+      const amount = this.shielded(on) ? Math.max(1, Math.ceil(sh.damage * 0.5)) : sh.damage;
+      on.hp -= amount;
+      on.ordered = false;
     }
   }
 }
