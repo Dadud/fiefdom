@@ -74,6 +74,10 @@ export class Placement {
     for (let dz = 0; dz < d; dz++) {
       for (let dx = 0; dx < w; dx++) {
         if (!this.world.isOccupied(x + dx, z + dz)) continue;
+        if (def.onMoat && this.state.buildings.some(
+          b => b.name === 'moat' && b.x === x + dx && b.z === z + dz)) {
+          continue;
+        }
         // Water marks itself occupied so that nothing is ever scattered or
         // pathed onto it, which means it reaches this test before the ground
         // rules below and would otherwise be reported as a tree in the way.
@@ -81,6 +85,7 @@ export class Placement {
           ok: false,
           reason: this.world.groundAt(x + dx, z + dz) === 'water'
             ? 'You cannot build on water'
+            : def.onMoat ? 'A drawbridge must sit on a moat'
             : 'Something is in the way',
         };
       }
@@ -139,6 +144,17 @@ export class Placement {
         .filter(([r, n]) => this.state.stock[r as never] < (n ?? 0))
         .map(([r]) => r);
       return { ok: false, reason: `Not enough ${missing.join(' and ')}` };
+    }
+
+    if (def.onMoat) {
+      const [w, d] = def.footprint;
+      for (let dz = 0; dz < d; dz++) {
+        for (let dx = 0; dx < w; dx++) {
+          const on = this.state.buildings.some(
+            b => b.name === 'moat' && b.x === x + dx && b.z === z + dz);
+          if (!on) return { ok: false, reason: 'A drawbridge must sit on a moat' };
+        }
+      }
     }
 
     return { ok: true, reason: '' };

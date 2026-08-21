@@ -56,6 +56,7 @@ export const BUILD_PLAN: { name: string; want: number }[] = [
   { name: 'bakery', want: 1 },
   { name: 'hunter', want: 2 },        // feed them BEFORE housing more of them
   { name: 'barracks', want: 1 },      // nothing military until here
+  { name: 'mercenary_post', want: 1 },
   { name: 'armoury', want: 1 },
   { name: 'poleturner', want: 1 },
   { name: 'fletcher', want: 1 },
@@ -75,12 +76,84 @@ export const BUILD_PLAN: { name: string; want: number }[] = [
   { name: 'blacksmith', want: 1 },
   { name: 'tanner', want: 1 },
   { name: 'armourer', want: 1 },
+  { name: 'stables', want: 1 },
+  { name: 'chapel', want: 1 },
+  { name: 'engineers_guild', want: 1 },
+  { name: 'oil_smelter', want: 1 },
   { name: 'wheat_farm', want: 3 },
   { name: 'hunter', want: 4 },
   { name: 'hovel', want: 8 },
   { name: 'quarry', want: 3 },
   { name: 'stockpile', want: 18 },
   { name: 'wall', want: 44 },
+];
+
+export type PersonalityId =
+  'rat' | 'snake' | 'pig' | 'wolf' | 'sultan' | 'caliph' | 'saladin' | 'richard';
+
+export interface Personality {
+  id: PersonalityId;
+  label: string;
+  /** Troops he prefers, hardest first. */
+  troops: string[];
+  maxArmy: number;
+  waveMin: number;
+  waveMax: number;
+  garrison: number;
+}
+
+/**
+ * Crusader's eight skirmish lords, as a preference list rather than a script.
+ *
+ * The Rat cheap-fills; Richard rides knights; the Caliph burns. The economy
+ * is still the same BUILD_PLAN -- personality only changes what he recruits
+ * and how many he dares send.
+ */
+export const PERSONALITIES: Record<PersonalityId, Personality> = {
+  rat: {
+    id: 'rat', label: 'the Rat',
+    troops: ['spearman', 'archer', 'slave', 'slinger'],
+    maxArmy: 28, waveMin: 5, waveMax: 14, garrison: 8,
+  },
+  snake: {
+    id: 'snake', label: 'the Snake',
+    troops: ['assassin', 'slinger', 'archer', 'spearman'],
+    maxArmy: 22, waveMin: 4, waveMax: 11, garrison: 7,
+  },
+  pig: {
+    id: 'pig', label: 'the Pig',
+    troops: ['maceman', 'spearman', 'archer', 'swordsman'],
+    maxArmy: 26, waveMin: 5, waveMax: 13, garrison: 10,
+  },
+  wolf: {
+    id: 'wolf', label: 'the Wolf',
+    troops: ['swordsman', 'pikeman', 'archer', 'maceman', 'ram'],
+    maxArmy: 24, waveMin: 4, waveMax: 12, garrison: 10,
+  },
+  sultan: {
+    id: 'sultan', label: 'the Sultan',
+    troops: ['arabian_swordsman', 'slave', 'slinger', 'archer'],
+    maxArmy: 26, waveMin: 5, waveMax: 14, garrison: 8,
+  },
+  caliph: {
+    id: 'caliph', label: 'the Caliph',
+    troops: ['fire_thrower', 'slave', 'arabian_swordsman', 'slinger'],
+    maxArmy: 22, waveMin: 4, waveMax: 12, garrison: 8,
+  },
+  saladin: {
+    id: 'saladin', label: 'Saladin',
+    troops: ['horse_archer', 'arabian_swordsman', 'assassin', 'slinger'],
+    maxArmy: 24, waveMin: 4, waveMax: 12, garrison: 9,
+  },
+  richard: {
+    id: 'richard', label: 'King Richard',
+    troops: ['knight', 'swordsman', 'archer', 'pikeman'],
+    maxArmy: 20, waveMin: 3, waveMax: 10, garrison: 9,
+  },
+};
+
+export const PERSONALITY_ORDER: PersonalityId[] = [
+  'rat', 'snake', 'pig', 'wolf', 'sultan', 'caliph', 'saladin', 'richard',
 ];
 
 export const LORD = {
@@ -156,7 +229,12 @@ export class Lord {
   /** Set while he cannot feed his people, for the status readout. */
   starving = false;
 
-  constructor(private army: Army, private world: LordWorld, readonly side = 1) {
+  constructor(
+    private army: Army,
+    private world: LordWorld,
+    readonly side = 1,
+    readonly personality: Personality = PERSONALITIES.wolf,
+  ) {
     this.stock.wood = 40;
     this.stock.stone = 20;
     this.stock.bread = 30;
@@ -264,6 +342,11 @@ export class Lord {
         for (const [r, n] of need) this.stock[r] -= n;
       }
       this.stock[prod.output] += Math.min(want, this.roomFor(prod.output));
+      if (prod.also) {
+        const extra = want * (prod.also.amount / prod.amount);
+        const room = this.roomFor(prod.also.output);
+        if (room > 0) this.stock[prod.also.output] += Math.min(extra, room);
+      }
     }
   }
 
@@ -365,21 +448,25 @@ export class Lord {
 
   private get waveSize(): number {
     const t = Math.min(1, this.elapsed / LORD.tempoRampSeconds);
-    return Math.round(LORD.waveMin + (LORD.waveMax - LORD.waveMin) * t);
+    return Math.round(this.personality.waveMin
+      + (this.personality.waveMax - this.personality.waveMin) * t);
   }
 
   /** What he can afford to raise, hardest first. */
   private nextType(): string | null {
     const wants: string[] = [];
-      if (this.elapsed > LORD.siegeAfter && this.count('siege_camp') > 0) {
+    if (this.elapsed > LORD.siegeAfter && this.count('siege_camp') > 0) {
       wants.push('ram', 'catapult', 'trebuchet');
     }
-    wants.push('swordsman', 'maceman', 'archer', 'spearman');
+    for (const t of this.personality.troops) wants.push(t);
     // Shuffled a little so he does not field one monotonous unit type.
     const roll = Math.random();
     const order = roll < 0.45 ? wants : [...wants].reverse();
     for (const t of order) {
       const d = SOLDIER_TYPES[t];
+      if (!d) continue;
+      if (d.from === 'mercenary_post' && this.count('mercenary_post') < 1) continue;
+      if (d.from === 'engineers_guild' && this.count('engineers_guild') < 1) continue;
       if (this.gold >= d.gold && this.canAfford(d.cost)) return t;
     }
     return null;
@@ -405,7 +492,7 @@ export class Lord {
     this.barracksStanding = at !== null;
     this.recruitClock += dt;
     if (at && this.recruitClock >= LORD.recruitEvery
-        && this.troops.length < LORD.maxArmy && this.idle > 0) {
+        && this.troops.length < this.personality.maxArmy && this.idle > 0) {
       const type = this.nextType();
       if (type) {
         const d = SOLDIER_TYPES[type];
@@ -417,7 +504,7 @@ export class Lord {
           at.x + (Math.random() - 0.5) * 2.4, at.z + (Math.random() - 0.5) * 2.4, this.side);
         if (s) {
           this.recruited++;
-          if (this.garrisonIds.size < LORD.garrison) {
+          if (this.garrisonIds.size < this.personality.garrison) {
             this.garrisonIds.add(s.id);
             // Put him on the wall if there is a wall to stand on. A lord who
             // builds battlements and then leaves his men milling about at the

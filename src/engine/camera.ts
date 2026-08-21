@@ -57,6 +57,14 @@ export class IsoCamera {
    * current view's ground axes. Dragging right must move the map right no
    * matter which of the four rotations we are in.
    */
+  /** Centre the view on a world point. Used by the minimap. */
+  panTo(x: number, z: number): void {
+    this.target.x = x;
+    this.target.z = z;
+    this.clampTarget();
+    this.apply();
+  }
+
   panByPixels(dxPx: number, dyPx: number): void {
     const ppu = this.pixelsPerUnit;
     const az = (ROTATIONS[this.rotation] * Math.PI) / 180;
