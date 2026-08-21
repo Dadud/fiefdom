@@ -26,6 +26,8 @@ const CSS = `
 #pause button.primary { background: #f0c869; color: #10100e; font-weight: 600; border-color: #f0c869; }
 #pause button.primary:hover { background: #ffdc86; }
 #pause button.danger:hover { border-color: #e2794f; color: #ffb391; }
+html.touch #pause button { min-height: 44px; font-size: 13px; }
+html.touch #pause .slot button { min-height: 40px; }
 #pause h4 { font-size: 10px; letter-spacing: 2px; opacity: .55; text-transform: uppercase;
             margin: 16px 0 7px; }
 #pause .slot {

@@ -5,6 +5,10 @@ import { loadTileArray } from '../engine/assets';
 import { reportStaleAssets, missingTiles } from '../engine/freshness';
 import { GROUND_TYPES } from '../game/worldgen';
 import {
+  applyTouchClass, isTouchUi, pinchSteps, twistSteps,
+  dist as touchDist, angle as touchAngle, centroid, type PointerPt,
+} from './touch';
+import {
   encodeMap, saveMap, hashVariant, auditMap, decodeArrays, KEEP_COLOURS,
   groundFromImage, type CustomMap,
 } from '../game/custom';
@@ -58,6 +62,21 @@ const CSS = `
   border: 1px solid rgba(196,162,96,.28); }
 #ed .seg { display: flex; gap: 3px; }
 #ed .seg button { flex: 1; text-align: center; padding: 4px 0; font-size: 10px; }
+html.touch #ed button { min-height: 44px; font-size: 12px; }
+html.touch #ed #head {
+  top: env(safe-area-inset-top, 0px); flex-wrap: wrap; max-width: calc(100% - 24px);
+}
+html.touch #ed #tools {
+  top: calc(52px + env(safe-area-inset-top, 0px));
+  max-height: 62vh; overflow: auto;
+}
+html.touch #ed #act {
+  top: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+html.touch #ed .hint { display: none; }
+html.touch #ed #head .cam { display: flex; gap: 4px; }
+html.touch #ed #head .cam button { min-width: 44px; text-align: center; padding: 6px 8px; }
+
 `;
 
 /** Swatches are indicative, not the real texture — just enough to tell them apart. */
@@ -95,7 +114,7 @@ async function run(
   document.head.appendChild(style);
 
   const canvas = document.createElement('canvas');
-  canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block;z-index:10';
+  canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block;z-index:10;touch-action:none';
   document.body.appendChild(canvas);
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
@@ -124,12 +143,17 @@ async function run(
   iso.target.x = W / 2; iso.target.z = H / 2;
   // setBounds clamps the target itself, so it goes after the centring.
   iso.setBounds(0, W, 0, H);
+  applyTouchClass();
   const resize = () => {
-    renderer.setSize(window.innerWidth, window.innerHeight, false);
-    iso.setViewport(window.innerWidth, window.innerHeight);
+    const vv = window.visualViewport;
+    const w = Math.round(vv?.width ?? window.innerWidth);
+    const h = Math.round(vv?.height ?? window.innerHeight);
+    renderer.setSize(w, h, false);
+    iso.setViewport(w, h);
     iso.apply();
   };
   window.addEventListener('resize', resize);
+  window.visualViewport?.addEventListener('resize', resize);
   resize();
 
   // --- UI -----------------------------------------------------------------
@@ -157,6 +181,19 @@ async function run(
   const head = el('div', root, 'panel', 'head');
   head.innerHTML = '<b>MAP EDITOR</b><span class="st"></span>';
   const stat = head.querySelector('.st')!;
+  if (isTouchUi()) {
+    const cam = el('div', head, 'cam');
+    const camBtn = (label: string, fn: () => void) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.onclick = fn;
+      cam.appendChild(b);
+    };
+    camBtn('↺', () => iso.rotateBy(-1));
+    camBtn('↻', () => iso.rotateBy(1));
+    camBtn('−', () => iso.zoomBy(-1));
+    camBtn('+', () => iso.zoomBy(1));
+  }
 
   const tools = el('div', root, 'panel', 'tools');
   el('div', tools, 'lbl').textContent = 'Ground';
@@ -365,6 +402,10 @@ async function run(
   // --- painting -----------------------------------------------------------
   let painting = false, panning = false;
   let lastX = 0, lastY = 0;
+  const pointers = new Map<number, PointerPt>();
+  let pinch0 = 0, twist0 = 0, pinchApplied = 0, twistApplied = 0;
+  let pinchMid: PointerPt = { x: 0, y: 0 };
+  let pinching = false;
   let dirty = false;
   /** Last tile stamped this stroke, so a fast drag draws a line not a dotted trail. */
   let lastTile: { x: number; z: number } | null = null;
@@ -457,15 +498,43 @@ async function run(
 
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('pointerdown', e => {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     lastX = e.clientX; lastY = e.clientY;
+    if (pointers.size >= 2) {
+      pinching = true;
+      painting = false;
+      panning = false;
+      const pts = [...pointers.values()];
+      pinch0 = touchDist(pts[0], pts[1]);
+      twist0 = touchAngle(pts[0], pts[1]);
+      pinchMid = centroid(pts[0], pts[1]);
+      pinchApplied = 0;
+      twistApplied = 0;
+      return;
+    }
     if (e.button === 2 || e.button === 1) { panning = true; return; }
-    if (e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     painting = true;
     lastTile = null;
     const p = pick(e.clientX, e.clientY);
     if (p) strokeTo(p.x, p.z);
   });
   const onMove = (e: PointerEvent) => {
+    const rec = pointers.get(e.pointerId);
+    if (rec) { rec.x = e.clientX; rec.y = e.clientY; }
+    if (pointers.size >= 2) {
+      const pts = [...pointers.values()];
+      const d = touchDist(pts[0], pts[1]);
+      const a = touchAngle(pts[0], pts[1]);
+      const zs = pinchSteps(pinch0, d, pinchApplied);
+      if (zs) { iso.zoomBy(zs); pinchApplied += zs; }
+      const tw = twistSteps(twist0, a, twistApplied);
+      if (tw) { iso.rotateBy(tw); twistApplied += tw; }
+      const mid = centroid(pts[0], pts[1]);
+      iso.panByPixels(-(mid.x - pinchMid.x), mid.y - pinchMid.y);
+      pinchMid = mid;
+      return;
+    }
     if (panning) {
       // Same signs as the game's drag-pan; this had Y inverted, so a
       // right-drag moved the view the wrong way vertically.
@@ -478,11 +547,19 @@ async function run(
     if (p) strokeTo(p.x, p.z);
   };
   window.addEventListener('pointermove', onMove);
-  const onUp = () => {
+  const onUp = (e: PointerEvent) => {
+    pointers.delete(e.pointerId);
+    if (pinching) {
+      if (pointers.size === 0) pinching = false;
+      painting = false;
+      panning = false;
+      return;
+    }
     if (painting) updateStat();
     painting = false; panning = false; lastTile = null;
   };
   window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
     iso.zoomBy(e.deltaY < 0 ? 1 : -1);
@@ -547,7 +624,9 @@ async function run(
     window.removeEventListener('blur', onBlur);
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
     window.removeEventListener('resize', resize);
+    window.visualViewport?.removeEventListener('resize', resize);
     renderer.dispose();
     canvas.remove();
     root.remove();
