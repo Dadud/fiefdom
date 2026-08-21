@@ -31,6 +31,11 @@ export interface PlacedBuilding {
   ablaze: number;
   /** Seconds until an oil pot can dump again. */
   cool: number;
+  /**
+   * A diggable tile that a peasant has finished. Undug moat is only a mark:
+   * it does not slow anyone, and a drawbridge will not sit on it.
+   */
+  dug: boolean;
 }
 
 export interface Notice {
@@ -463,6 +468,7 @@ export class GameState {
       open: def.gate ? true : false,
       ablaze: 0,
       cool: 0,
+      dug: !def.dig,
     };
     this.buildings.push(b);
     return b;
