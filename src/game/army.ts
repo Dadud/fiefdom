@@ -1,6 +1,6 @@
 import {
   SOLDIER_TYPES, GARRISON_RANGE_BONUS, RANGED_THRESHOLD, type SoldierType,
-  type Stance, missileOf, MISSILE_SPEED, MISSILE_SPEED_STONE,
+  type Stance, missileOf, MISSILE_SPEED, MISSILE_SPEED_STONE, ASSEMBLE,
 } from './defs';
 import type { PathNode } from './pathfind';
 
@@ -75,6 +75,13 @@ export interface Soldier {
    * -- he stays posted while the path is along connected walkway tiles.
    */
   wallWalk: boolean;
+  /**
+   * Assembling a siege engine in the field.
+   *
+   * Crusader's engineers become the crew: they gather, spend the timer, and
+   * the lead man turns into the engine. The rest are consumed.
+   */
+  assemble: { type: string; left: number; gathering: boolean; job: number } | null;
 }
 
 /** A missile in the air. Damage is applied on arrival, not at the loosing. */
@@ -91,6 +98,8 @@ export interface Shot {
   kind: 'arrow' | 'bolt' | 'stone';
   /** Extra height so wall-archers' arrows start on the walkway. */
   lift: number;
+  /** A fire thrower's pot: buildings near the impact catch. */
+  ignite?: boolean;
 }
 export interface SiegeTarget {
   /** Closest point on the building, for closing the distance. */
@@ -121,6 +130,8 @@ export interface ArmyWorld {
    * has to use this or the man climbs down.
    */
   wallWalk?(fromX: number, fromZ: number, toX: number, toZ: number): PathNode[] | null;
+  /** A fire pot or similar just landed here. */
+  igniteAt?(x: number, z: number): void;
 }
 
 /** Tiles from a click within which a soldier counts as clicked. */
@@ -145,6 +156,7 @@ export class Army {
   soldiers: Soldier[] = [];
   shots: Shot[] = [];
   private nextId = 1;
+  private nextJob = 1;
   /** Set by update() so the caller can report losses. */
   lastFallen: Soldier[] = [];
 
@@ -160,6 +172,7 @@ export class Army {
       path: [], tx: x, tz: z,
       target: null, cooldown: Math.random() * 0.4, swing: 0, ordered: false,
       garrison: null, mountAt: null, stance: 'aggressive', patrol: null, wallWalk: false,
+      assemble: null,
     };
     this.soldiers.push(s);
     return s;
@@ -243,6 +256,7 @@ export class Army {
       s.mountAt = null;
       s.patrol = null;
       s.wallWalk = false;
+      s.assemble = null;
       n++;
     });
     return n;
@@ -266,9 +280,38 @@ export class Army {
       s.mountAt = null;
       s.patrol = { ax, az, bx, bz, toB: true };
       s.wallWalk = false;
+      s.assemble = null;
       n++;
     }
     return n;
+  }
+
+  /**
+   * Selected engineers gather and become this engine.
+   *
+   * Returns how many men were committed, or 0 if the selection is short of
+   * the crew. Gold and timber are the caller's problem — this only spends men.
+   */
+  orderAssemble(type: string): number {
+    const spec = ASSEMBLE[type];
+    if (!spec || !SOLDIER_TYPES[type]) return 0;
+    const eng = this.selected.filter(s => s.type === 'engineer' && !s.assemble && s.hp > 0);
+    if (eng.length < spec.crew) return 0;
+    const crew = eng.slice(0, spec.crew);
+    const cx = crew.reduce((n, s) => n + s.x, 0) / crew.length;
+    const cz = crew.reduce((n, s) => n + s.z, 0) / crew.length;
+    const job = this.nextJob++;
+    for (const s of crew) {
+      s.assemble = { type, left: spec.seconds, gathering: true, job };
+      s.target = null;
+      s.patrol = null;
+      s.garrison = null;
+      s.mountAt = null;
+      s.wallWalk = false;
+      s.ordered = true;
+      this.send(s, cx, cz);
+    }
+    return crew.length;
   }
 
   setStance(stance: Stance): number {
@@ -381,6 +424,7 @@ export class Army {
         s.ordered = true;
         s.target = null;
         s.patrol = null;
+        s.assemble = null;
         return true;
       }
     }
@@ -389,6 +433,7 @@ export class Army {
     s.mountAt = stand;
     s.garrison = null;
     s.wallWalk = false;
+    s.assemble = null;
     s.ordered = true;
     s.target = null;
     return true;
@@ -465,6 +510,12 @@ export class Army {
       s.cooldown -= dt;
       if (s.swing > 0) s.swing -= dt;
 
+      // Assembling: gather first, then hammer. They do not peel off to fight.
+      if (s.assemble) {
+        if (!s.assemble.gathering) engaged.add(s.id);
+        continue;
+      }
+
       // Siege engines are machines: they ignore soldiers completely and only
       // ever work on buildings. That is what makes them worth escorting --
       // they will stand there being cut to pieces without swinging back.
@@ -490,6 +541,7 @@ export class Army {
                 x: s.x, z: s.z, tx: t.x, tz: t.z,
                 speed: MISSILE_SPEED_STONE, damage: amount,
                 targetId: null, siege: t, kind, lift: 0.8,
+                ignite: !!s.def.ignite,
               });
             } else {
               wallBlows.push({ t, amount });
@@ -531,6 +583,7 @@ export class Army {
               speed: kind === 'stone' ? MISSILE_SPEED_STONE : MISSILE_SPEED,
               damage: amount, targetId: foe.id, siege: null, kind,
               lift: s.garrison ? 1.2 : 0.55,
+              ignite: !!s.def.ignite,
             });
           } else {
             blows.push({ on: foe, amount });
@@ -596,6 +649,7 @@ export class Army {
       }
     }
 
+    this.tickAssemblies(dt);
     this.flyShots(dt);
 
     const fallen = this.soldiers.filter(s => s.hp <= 0);
@@ -627,6 +681,7 @@ export class Army {
     }
     this.shots = left;
     for (const sh of landed) {
+      if (sh.ignite) this.world.igniteAt?.(sh.x, sh.z);
       if (sh.siege) { sh.siege.hit(sh.damage); continue; }
       if (sh.targetId === null) continue;
       const on = this.byId(sh.targetId);
@@ -634,6 +689,64 @@ export class Army {
       const amount = this.shielded(on) ? Math.max(1, Math.ceil(sh.damage * 0.5)) : sh.damage;
       on.hp -= amount;
       on.ordered = false;
+    }
+  }
+
+  /**
+   * Gathering crews close up, then the timer runs, then the lead engineer
+   * becomes the engine and the rest of the crew are spent.
+   */
+  private tickAssemblies(dt: number): void {
+    const groups = new Map<string, Soldier[]>();
+    for (const s of this.soldiers) {
+      if (!s.assemble || s.hp <= 0) continue;
+      const key = `${s.side}:${s.assemble.job}`;
+      const g = groups.get(key);
+      if (g) g.push(s); else groups.set(key, [s]);
+    }
+    for (const crew of groups.values()) {
+      const spec = crew[0].assemble!;
+      if (spec.gathering) {
+        const cx = crew.reduce((n, s) => n + s.x, 0) / crew.length;
+        const cz = crew.reduce((n, s) => n + s.z, 0) / crew.length;
+        const close = crew.every(s => Math.hypot(s.x - cx, s.z - cz) < 1.35);
+        if (!close) continue;
+        for (const s of crew) {
+          s.assemble = { ...spec, gathering: false };
+          s.moving = false;
+          s.path = [];
+          s.ordered = true;
+        }
+        continue;
+      }
+      const left = spec.left - dt;
+      if (left > 0) {
+        for (const s of crew) s.assemble = { ...spec, left };
+        continue;
+      }
+      this.finishAssemble(crew, spec.type);
+    }
+  }
+
+  private finishAssemble(crew: Soldier[], type: string): void {
+    const def = SOLDIER_TYPES[type];
+    const lead = crew.reduce((a, b) => a.id < b.id ? a : b);
+    if (!def) {
+      for (const s of crew) s.assemble = null;
+      return;
+    }
+    lead.type = type;
+    lead.def = def;
+    lead.hp = def.hp;
+    lead.assemble = null;
+    lead.moving = false;
+    lead.path = [];
+    lead.ordered = false;
+    lead.selected = true;
+    for (const s of crew) {
+      if (s === lead) continue;
+      s.hp = 0;
+      s.assemble = null;
     }
   }
 }

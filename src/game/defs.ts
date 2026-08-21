@@ -304,7 +304,7 @@ export const BUILDINGS: Record<string, BuildingDef> = {
   oil_pot: {
     name: 'oil_pot', label: 'Oil Pot', category: 'castle',
     footprint: [1, 1], cost: { wood: 8, pitch: 2 }, workers: 0, terrain: 'any', hp: 50,
-    description: 'Dumps boiling oil on enemies below. Needs oil from the smelter.',
+    description: 'An engineer standing here dumps boiling oil on enemies below. Needs oil from the smelter.',
   },
   water_pot: {
     name: 'water_pot', label: 'Water Pot', category: 'castle',
@@ -315,7 +315,7 @@ export const BUILDINGS: Record<string, BuildingDef> = {
     name: 'engineers_guild', label: "Engineer's Guild", category: 'castle',
     footprint: [3, 3], cost: { wood: 25, stone: 15 }, workers: 0, terrain: 'any',
     flammable: true,
-    description: 'Trains engineers, laddermen, siege towers and portable shields.',
+    description: 'Trains engineers and laddermen. Select engineers to assemble catapults, rams and towers.',
   },
   tunnelers_guild: {
     name: 'tunnelers_guild', label: "Tunneler's Guild", category: 'castle',
@@ -863,6 +863,10 @@ export const OIL_PER_DUMP = 1;
 export const OIL_DUMP_COOLDOWN = 7;
 export const OIL_DUMP_RANGE = 2.4;
 export const OIL_DUMP_DPS = 28;
+/** Instant scald when the pot tips, on top of the fire it leaves. */
+export const OIL_DUMP_HIT = 18;
+/** An engineer has to stand this close to operate the pot. */
+export const OIL_CREW_RANGE = 2.2;
 export const OIL_DUMP_SECONDS = 3.2;
 
 /** A wooden building on fire. */
@@ -1136,6 +1140,48 @@ export const UNIT_SCALE: Partial<Record<string, number>> = {
   ram: 1.05,
 };
 
+/**
+ * Small overlay drawn on a borrowed body so the troop reads as itself.
+ *
+ * Atlas space cannot hold a second copy of every walk/attack clip, so a
+ * knight gets a horse, a lord a banner, a pikeman a long pike — unique
+ * sprites where a full kit will not pack.
+ */
+export const UNIT_KIT: Partial<Record<string, string>> = {
+  knight: 'kit_horse',
+  horse_archer: 'kit_horse',
+  lord: 'kit_banner',
+  war_dog: 'kit_dog',
+  pikeman: 'kit_pike',
+  maceman: 'kit_mace',
+  crossbowman: 'kit_crossbow',
+  assassin: 'kit_cape',
+  portable_shield: 'kit_shield',
+  arabian_swordsman: 'kit_cape',
+};
+
+/**
+ * Engines assembled in the field by selected engineers, Crusader-style.
+ *
+ * The siege camp can still stamp one out as a shortcut; the guild's men
+ * become the crew. `crew` is how many engineers the job consumes.
+ */
+export const ASSEMBLE: Record<string, { crew: number; seconds: number }> = {
+  portable_shield: { crew: 1, seconds: 6 },
+  catapult: { crew: 1, seconds: 10 },
+  ballista: { crew: 1, seconds: 9 },
+  fire_ballista: { crew: 1, seconds: 10 },
+  mangonel: { crew: 2, seconds: 12 },
+  ram: { crew: 4, seconds: 14 },
+  siege_tower: { crew: 4, seconds: 16 },
+  trebuchet: { crew: 3, seconds: 22 },
+};
+
+export const ASSEMBLE_ORDER = [
+  'portable_shield', 'catapult', 'ballista', 'fire_ballista',
+  'mangonel', 'ram', 'siege_tower', 'trebuchet',
+] as const;
+
 /** Tiles per second a missile covers. A 6-tile shot lands in about half a second. */
 export const MISSILE_SPEED = 14;
 export const MISSILE_SPEED_STONE = 9;
@@ -1252,7 +1298,7 @@ export const ENGINEER_TYPES: Record<string, SoldierType> = {
   engineer: {
     name: 'engineer', from: 'engineers_guild', label: 'Engineer', gold: 30, cost: {},
     hp: 28, speed: 1.4, damage: 4, range: 0.9, cooldown: 1.3,
-    description: 'Builds and crews engines. Soft in a fight.',
+    description: 'Assembles siege engines in the field and mans oil pots. Soft in a fight.',
   },
   ladderman: {
     name: 'ladderman', from: 'engineers_guild', label: 'Ladderman', gold: 16, cost: { wood: 4 },
