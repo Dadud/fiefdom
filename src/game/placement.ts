@@ -143,8 +143,8 @@ export class Placement {
       for (let dz = 0; dz < d; dz++) {
         for (let dx = 0; dx < w; dx++) {
           const on = this.state.buildings.some(
-            b => b.name === 'moat' && b.x === x + dx && b.z === z + dz);
-          if (!on) return { ok: false, reason: 'A drawbridge must sit on a moat' };
+            b => b.name === 'moat' && b.dug && b.x === x + dx && b.z === z + dz);
+          if (!on) return { ok: false, reason: 'A drawbridge must sit on a finished moat' };
         }
       }
     }

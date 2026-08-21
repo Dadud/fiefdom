@@ -27,13 +27,14 @@ import {
   BUILDINGS, STORE_SPRITES, SOLDIER_TYPES, buildingHp, canGarrison,
   GARRISON_HEIGHT, MARSH_SPEED_FOOT, MARSH_SPEED_SIEGE,
   MOAT_SPEED_FOOT, MOAT_SPEED_SIEGE, PIT_DPS, WELL_RADIUS, WATER_POT_RADIUS,
-  unitSprite, blocksPath, isFlammable, repairStone, refundFor,
+  unitSprite, UNIT_TINT, blocksPath, isFlammable, repairStone, refundFor,
   BURN_SECONDS, BURN_RADIUS, BURN_DPS, IGNITE_RADIUS, PAINTED_STORES, PILE_SPRITE,
   OIL_DUMP_COOLDOWN, OIL_DUMP_RANGE, OIL_DUMP_SECONDS,
   BUILDING_FIRE_SECONDS, BUILDING_FIRE_DPS, BUILDING_FIRE_SPREAD,
-  HOUSE_FIRE_PER_MIN, type PaintedStore,
+  HOUSE_FIRE_PER_MIN, MOAT_DIG_SECONDS, MAX_MOAT_DIGGERS, MAX_FIREFIGHTERS,
+  DOUSE_SECONDS, type PaintedStore,
 } from './game/defs';
-import { wallHasAccess, buildingAt } from './game/castle';
+import { wallHasAccess, wallPath, buildingAt } from './game/castle';
 
 /** Both painted stores, for the loops that must treat them identically. */
 const STORE_KINDS: readonly PaintedStore[] = PAINTED_STORES;
@@ -358,6 +359,11 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   function groundSpeed(x: number, z: number, siege: boolean): number {
     const tx = Math.floor(x), tz = Math.floor(z);
     if (tx < 0 || tz < 0 || tx >= MAP_W || tz >= MAP_H) return 1;
+    const playerMoat = state.buildings.find(b => b.name === 'moat' && b.x === tx && b.z === tz);
+    if (playerMoat) {
+      if (!playerMoat.dug) return 1;
+      return siege ? MOAT_SPEED_SIEGE : MOAT_SPEED_FOOT;
+    }
     if (buildingNameAt(tx, tz) === 'moat') {
       return siege ? MOAT_SPEED_SIEGE : MOAT_SPEED_FOOT;
     }
@@ -371,6 +377,9 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
                                              Math.floor(tx), Math.floor(tz)),
     blocked: (x, z) => paths.isBlocked(Math.floor(x), Math.floor(z)),
     groundSpeed,
+    wallWalk: (fx, fz, tx, tz) => wallPath(
+      [...state.buildings, ...allEnemyBuildings()],
+      Math.floor(fx), Math.floor(fz), Math.floor(tx), Math.floor(tz)),
     siegeTarget: (s) => {
       // Whose stone this engine is here to break.
       let best: { x: number; z: number; dist: number; hit(n: number): void } | null = null;
@@ -1550,6 +1559,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       const t = Math.min(1, step / dist);
       p.x += dx * t; p.z += dz * t;
     }
+    updateTownJobs(dt);
   }
 
   /** Distance from a point to the nearest edge of a footprint. */
@@ -1582,8 +1592,14 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
    * Killing them outright would make a breached wall an instant massacre and
    * punish the player twice for the same event.
    */
-  function evictGarrison(x: number, z: number): void {
-    for (const sd of army.garrisonOf(x, z)) {
+  function evictGarrison(x: number, z: number, w = 1, d = 1): void {
+    for (const sd of army.soldiers) {
+      if (!sd.garrison) continue;
+      const gx = Math.floor(sd.x), gz = Math.floor(sd.z);
+      const ox = sd.garrison.x, oz = sd.garrison.z;
+      const on = (gx >= x && gx < x + w && gz >= z && gz < z + d)
+              || (ox >= x && ox < x + w && oz >= z && oz < z + d);
+      if (!on) continue;
       army.dismount(sd, sd.x, sd.z);
       sd.hp = Math.max(1, Math.round(sd.hp * 0.6));
     }
@@ -1602,7 +1618,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     const [w, d] = BUILDINGS[b.name].footprint;
     const i = f.buildings.indexOf(b);
     if (i >= 0) f.buildings.splice(i, 1);
-    evictGarrison(b.x, b.z);
+    evictGarrison(b.x, b.z, w, d);
     razeTiles(b.x, b.z, w, d);
     if (b.name === 'barracks') {
       state.notify(`${f.name}'s barracks is destroyed — no more troops!`, 'info');
@@ -1624,7 +1640,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     if (b.hp > 0) return;
     const [w, d] = b.def.footprint;
     state.removeBuilding(b);
-    evictGarrison(b.x, b.z);
+    evictGarrison(b.x, b.z, w, d);
     razeTiles(b.x, b.z, w, d);
     state.notify(`Your ${b.def.label.toLowerCase()} has been destroyed!`, 'warn');
     workers.sync();
@@ -1778,7 +1794,8 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
              b.x, b.z, 1, 1);
         continue;
       }
-      push(b.def.sprite ?? b.name, b.x, b.z, w, d);
+      push(b.name === 'moat' && !b.dug ? 'moat_undug' : (b.def.sprite ?? b.name),
+           b.x, b.z, w, d);
     }
 
     // Each rival's castle, under his own colour.
@@ -1812,6 +1829,181 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     heading: number; phase: number; moving: boolean;
     homeX: number; homeZ: number;
   }[] = [];
+
+  /**
+   * Idle peasants sent out to dig a moat or drown a fire.
+   *
+   * They come out of `state.idle` the way a recruit does, so the campfire
+   * shrinks while they work and they are not also staffed into a farm. Home
+   * they go when the job is done, idle again.
+   */
+  interface TownJob {
+    kind: 'dig' | 'douse';
+    x: number; z: number; tx: number; tz: number;
+    heading: number; phase: number; moving: boolean;
+    path: { x: number; z: number }[];
+    timer: number;
+    /** Moat tile, or the burning building's origin. */
+    tileX: number; tileZ: number;
+    buildingId: number;
+    stage: 'toWater' | 'toWork' | 'working' | 'home';
+    clip: 'walk' | 'idle' | 'dig';
+  }
+  const townJobs: TownJob[] = [];
+
+  function jobSpawn(): { x: number; z: number } {
+    return firePosts[0] ?? { x: fire.x, z: fire.z };
+  }
+
+  function jobGo(j: TownJob, x: number, z: number, stage: TownJob['stage']): void {
+    j.tx = x; j.tz = z; j.stage = stage; j.moving = true; j.clip = 'walk';
+    const route = paths.find(Math.floor(j.x), Math.floor(j.z), Math.floor(x), Math.floor(z));
+    j.path = route ? route.slice() : [];
+  }
+
+  function finishJob(j: TownJob): void {
+    state.idle += 1;
+    const i = townJobs.indexOf(j);
+    if (i >= 0) townJobs.splice(i, 1);
+  }
+
+  function nearestWater(x: number, z: number): { x: number; z: number } | null {
+    let best: { x: number; z: number } | null = null;
+    let bestD = Infinity;
+    for (const b of state.buildings) {
+      if (b.name !== 'well' && b.name !== 'water_pot') continue;
+      const [w, d] = b.def.footprint;
+      const cx = b.x + w / 2, cz = b.z + d + 0.45;
+      const dist = (cx - x) ** 2 + (cz - z) ** 2;
+      if (dist < bestD) { bestD = dist; best = { x: cx, z: cz }; }
+    }
+    return best;
+  }
+
+  function updateTownJobs(dt: number): void {
+    // Drop jobs whose target has vanished or finished.
+    for (let i = townJobs.length - 1; i >= 0; i--) {
+      const j = townJobs[i];
+      if (j.stage === 'home') continue;
+      if (j.kind === 'dig') {
+        const tile = state.buildings.find(b => b.id === j.buildingId);
+        if (!tile || tile.dug) { jobGo(j, fire.x, fire.z, 'home'); }
+      } else {
+        const b = state.buildings.find(o => o.id === j.buildingId);
+        if (!b || b.ablaze <= 0) { jobGo(j, fire.x, fire.z, 'home'); }
+      }
+    }
+
+    const claimed = new Set(townJobs
+      .filter(j => j.stage !== 'home')
+      .map(j => `${j.kind}:${j.buildingId}`));
+
+    const firesOut = state.buildings.filter(b => b.ablaze > 0
+      && !claimed.has(`douse:${b.id}`)
+      && !quenchAt(b.x, b.z, b.def.footprint[0], b.def.footprint[1]));
+    const undug = state.buildings.filter(b => b.name === 'moat' && !b.dug
+      && !claimed.has(`dig:${b.id}`));
+
+    while (townJobs.filter(j => j.kind === 'douse' && j.stage !== 'home').length < MAX_FIREFIGHTERS
+           && state.idle > 0 && firesOut.length) {
+      const b = firesOut.shift()!;
+      const water = nearestWater(b.x, b.z);
+      if (!water) {
+        state.notify('Need a well or water pot to fight fires', 'warn');
+        break;
+      }
+      state.idle -= 1;
+      const spawn = jobSpawn();
+      const j: TownJob = {
+        kind: 'douse', x: spawn.x, z: spawn.z, tx: water.x, tz: water.z,
+        heading: 0, phase: Math.random(), moving: true, path: [],
+        timer: DOUSE_SECONDS, tileX: b.x, tileZ: b.z, buildingId: b.id,
+        stage: 'toWater', clip: 'walk',
+      };
+      jobGo(j, water.x, water.z, 'toWater');
+      townJobs.push(j);
+    }
+
+    while (townJobs.filter(j => j.kind === 'dig' && j.stage !== 'home').length < MAX_MOAT_DIGGERS
+           && state.idle > 0 && undug.length) {
+      const tile = undug.shift()!;
+      state.idle -= 1;
+      const spawn = jobSpawn();
+      const j: TownJob = {
+        kind: 'dig', x: spawn.x, z: spawn.z, tx: tile.x + 0.5, tz: tile.z + 0.5,
+        heading: 0, phase: Math.random(), moving: true, path: [],
+        timer: MOAT_DIG_SECONDS, tileX: tile.x, tileZ: tile.z, buildingId: tile.id,
+        stage: 'toWork', clip: 'walk',
+      };
+      jobGo(j, tile.x + 0.5, tile.z + 0.5, 'toWork');
+      townJobs.push(j);
+    }
+
+    const done: TownJob[] = [];
+    for (const j of townJobs) {
+      j.phase += dt;
+      if (j.stage === 'working') {
+        j.moving = false;
+        j.clip = 'dig';
+        j.timer -= dt;
+        if (j.timer > 0) continue;
+        if (j.kind === 'dig') {
+          const tile = state.buildings.find(b => b.id === j.buildingId);
+          if (tile) { tile.dug = true; staticDirty = true; }
+          const next = state.buildings.find(b => b.name === 'moat' && !b.dug
+            && !townJobs.some(o => o !== j && o.kind === 'dig' && o.buildingId === b.id));
+          if (next) {
+            j.buildingId = next.id; j.tileX = next.x; j.tileZ = next.z;
+            j.timer = MOAT_DIG_SECONDS;
+            jobGo(j, next.x + 0.5, next.z + 0.5, 'toWork');
+          } else {
+            jobGo(j, fire.x, fire.z, 'home');
+          }
+        } else {
+          const b = state.buildings.find(o => o.id === j.buildingId);
+          if (b) b.ablaze = 0;
+          const next = state.buildings.find(o => o.ablaze > 0
+            && !townJobs.some(p => p !== j && p.kind === 'douse' && p.buildingId === o.id));
+          if (next) {
+            const water = nearestWater(next.x, next.z);
+            j.buildingId = next.id; j.tileX = next.x; j.tileZ = next.z;
+            j.timer = DOUSE_SECONDS;
+            if (water) jobGo(j, water.x, water.z, 'toWater');
+            else jobGo(j, fire.x, fire.z, 'home');
+          } else {
+            jobGo(j, fire.x, fire.z, 'home');
+          }
+        }
+        continue;
+      }
+
+      if (!j.moving) continue;
+      let budget = 1.45 * dt;
+      while (budget > 0) {
+        const wp = j.path.length ? j.path[0] : { x: j.tx, z: j.tz };
+        const dx = wp.x - j.x, dz = wp.z - j.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.12) {
+          if (j.path.length) { j.path.shift(); continue; }
+          j.moving = false;
+          if (j.stage === 'home') { done.push(j); break; }
+          if (j.stage === 'toWater') {
+            jobGo(j, j.tileX + 0.5, j.tileZ + 0.6, 'toWork');
+            break;
+          }
+          j.stage = 'working';
+          j.clip = 'dig';
+          break;
+        }
+        j.heading = Math.atan2(dz, dx);
+        const step = Math.min(budget, dist);
+        j.x += (dx / dist) * step;
+        j.z += (dz / dist) * step;
+        budget -= step;
+      }
+    }
+    for (const j of done) finishJob(j);
+  }
 
   function toggleGate(b: PlacedBuilding): void {
     if (!b.def.gate) return;
@@ -1852,10 +2044,11 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     const wasDrawbridge = b.def.onMoat;
     const bx = b.x, bz = b.z;
     state.removeBuilding(b);
-    evictGarrison(bx, bz);
+    evictGarrison(bx, bz, w, d);
     razeTiles(bx, bz, w, d);
     if (wasDrawbridge) {
-      state.addBuilding('moat', bx, bz);
+      const water = state.addBuilding('moat', bx, bz);
+      water.dug = true;
       markArea(bx, bz, 1, 1);
     }
     workers.sync();
@@ -1985,6 +2178,9 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         }
         workers.sync();
         staticDirty = true;
+        if (b.name === 'moat') {
+          state.notify('Peasants will walk out to dig it', 'info');
+        }
         // Keep the tool in hand for anything laid in runs -- yard squares,
         // granary bays, curtain wall.
         if (e.shiftKey || b.def.paintable) refreshOverlay(true);
@@ -2392,7 +2588,8 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     // scenery so the entire scene emits as one back-to-front stream.
     const figures: DrawItem[] = [];
     const addFigure = (x: number, z: number, heading: number,
-                       clip: string, phase: number) => {
+                       clip: string, phase: number,
+                       tint?: [number, number, number]) => {
       const dir = (unitDirectionIndex(heading, rot) + DIRECTION_OFFSET) & 7;
       const n = clipFrames(clip);
       const f = Math.floor(phase * WALK_FPS) % n;
@@ -2404,6 +2601,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         key, x, z, y: terrain.heightAt(x, z),
         bias: footprintDepthBias(1, 1, rot),
         depth: depthKey(x, z, rot),
+        tint,
       });
     };
 
@@ -2411,7 +2609,12 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       addFigure(w.x, w.z, w.heading, workers.clipFor(w), w.phase);
     }
     for (const p of priests) {
-      addFigure(p.x, p.z, p.heading, p.moving ? 'walk' : 'idle', p.phase);
+      addFigure(p.x, p.z, p.heading, p.moving ? 'walk' : 'idle', p.phase,
+                [1.35, 1.28, 0.85]);
+    }
+    for (const j of townJobs) {
+      addFigure(j.x, j.z, j.heading, j.clip, j.phase,
+                j.kind === 'douse' ? [0.80, 1.05, 1.30] : undefined);
     }
     for (const sd of army.soldiers) {
       const body = unitSprite(sd.type);
@@ -2424,20 +2627,19 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
                 : atlas.frames[`${body}_idle_${dir}_0`] ? `${body}_idle_${dir}_0`
                 : `idle_${dir}_0`;
       if (!atlas.frames[key]) continue;
-      // A posted man stands on the walkway, not in the masonry. The extra bias
-      // puts him after the wall in the same depth slot, so he is drawn on it
-      // rather than behind it.
       const post = sd.garrison;
-      const lift = post ? (GARRISON_HEIGHT[buildingNameAt(post.x, post.z)] ?? 0) : 0;
+      const lift = post ? (GARRISON_HEIGHT[buildingNameAt(post.x, post.z)]
+        ?? GARRISON_HEIGHT[buildingNameAt(Math.floor(sd.x), Math.floor(sd.z))]
+        ?? 0) : 0;
+      const kit = UNIT_TINT[sd.type] ?? [1, 1, 1];
+      const extra = sd.side !== PLAYER
+        ? (factionOf(sd.side)?.unitTint ?? [1.5, 0.62, 0.55])
+        : sd.selected ? [1.45, 1.45, 1.15] : [1, 1, 1];
       figures.push({
         key, x: sd.x, z: sd.z, y: terrain.heightAt(sd.x, sd.z) + lift,
         bias: footprintDepthBias(1, 1, rot) + (post ? 0.6 : 0),
         depth: depthKey(sd.x, sd.z, rot),
-        // Enemies are the same three bodies under a red cast rather than three
-        // more palettes: 288 more sprites to say "not yours" is a poor trade,
-        // and side reads faster from colour than from costume anyway.
-        tint: sd.side !== PLAYER ? (factionOf(sd.side)?.unitTint ?? [1.5, 0.62, 0.55])
-            : sd.selected ? [1.45, 1.45, 1.15] : undefined,
+        tint: [kit[0] * extra[0], kit[1] * extra[1], kit[2] * extra[2]],
       });
     }
 
@@ -2513,7 +2715,9 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       // squares, so the ghost is the empty square.
       const def = BUILDINGS[placement.selected];
       const store = def.storeFor;
-      const ghostName = store ? STORE_SPRITES[store].empty : (def.sprite ?? placement.selected);
+      const ghostName = store ? STORE_SPRITES[store].empty
+        : placement.selected === 'moat' ? 'moat_undug'
+        : (def.sprite ?? placement.selected);
       const frame = atlas.frames[`${ghostName}_${rot}`];
       if (frame) {
         const [w, d] = def.footprint;
@@ -2594,6 +2798,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         ...(b.def.recipes?.length ? { r: b.recipe } : {}),
         ...(b.def.gate ? { o: (b.open ? 1 : 0) as 0 | 1 } : {}),
         ...(b.ablaze > 0 ? { a: b.ablaze } : {}),
+        ...(b.def.dig && !b.dug ? { d: 0 as 0 | 1 } : {}),
       })),
       factions: factions.map(f => ({
         id: f.id,
@@ -2672,6 +2877,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       if (sb.r !== undefined) b.recipe = sb.r;
       if (def.gate) b.open = sb.o !== 0;
       if (sb.a) b.ablaze = sb.a;
+      if (def.dig) b.dug = sb.d !== 0;
       markArea(sb.x, sb.z, w, d);
       setPathing(sb.n, sb.x, sb.z, b.open);
     }
