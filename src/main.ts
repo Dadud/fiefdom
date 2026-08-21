@@ -21,6 +21,11 @@ import { showMenu } from './ui/menu';
 import { showEditor } from './ui/editor';
 import { applyCustomMap, type CustomMap } from './game/custom';
 import { showPause } from './ui/pause';
+import {
+  applyTouchClass, isTouchUi, lockPageGestures, TouchPad,
+  pinchSteps, twistSteps, dist as touchDist, angle as touchAngle, centroid,
+  type PointerPt,
+} from './ui/touch';
 import type { MapDef } from './game/maps';
 import { SAVE_VERSION, takeBootIntent, readSlot, type SaveGame } from './game/save';
 import {
@@ -96,6 +101,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x0d0c0a, 1);
+  renderer.domElement.style.touchAction = 'none';
   app.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -723,6 +729,37 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     camX: iso.target.x, camZ: iso.target.z,
   });
   hud.onMinimapClick = (x, z) => iso.panTo(x, z);
+
+  let pendingOrder: null | 'attack' | { kind: 'patrol'; ax: number; az: number } = null;
+
+  applyTouchClass();
+  const pad = new TouchPad({
+    onPause: () => openPause(),
+    onBuild: () => hud.toggleBuild(),
+    onTown: () => hud.toggleStats(),
+    onArmy: () => hud.openBarracks(),
+    onRotate: dir => iso.rotateBy(dir),
+    onZoom: dir => iso.zoomBy(dir),
+    onPitch: () => {
+      const n = lightPitch();
+      if (!n) {
+        state.notify(state.buildings.some(b => b.name === 'pitch_ditch')
+          ? 'No enemy in the pitch yet' : 'You have no pitch ditches', 'warn');
+      }
+    },
+    onStance: st => {
+      const n = army.setStance(st);
+      if (n) state.notify(`${n} ${st.replace('_', ' ')}`, 'info');
+    },
+    onMode: mode => {
+      pendingOrder = null;
+      if (mode === 'select' && placement.selected) {
+        placement.cancel();
+        refreshOverlay();
+      }
+    },
+  });
+  window.addEventListener('resize', () => applyTouchClass());
 
   /**
    * Recompute the legal-placement overlay. Runs once per selection change, not
@@ -1778,7 +1815,6 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   /** Roughly how tall a soldier sprite stands above its feet, in pixels. */
   const SOLDIER_PICK_HEIGHT = 24;
 
-  let pendingOrder: null | 'attack' | { kind: 'patrol'; ax: number; az: number } = null;
   let ended: 'win' | 'lose' | null = null;
   const dogsLoosed = new Set<number>();
   const priests: Priest[] = [];
@@ -1868,36 +1904,44 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   let dragging = false, dragMoved = false, lastX = 0, lastY = 0;
   let mouseX = 0, mouseY = 0;
   const canvas = renderer.domElement;
+  const TAP_PX = 14;
+  const LONG_MS = 430;
+  const pointers = new Map<number, PointerPt & { sx: number; sy: number }>();
+  let pinch0 = 0, twist0 = 0, pinchApplied = 0, twistApplied = 0;
+  let pinchMid: PointerPt = { x: 0, y: 0 };
+  let pinching = false;
+  let longTimer: ReturnType<typeof window.setTimeout> | null = null;
+  let lastTap = { t: 0, x: 0, y: 0 };
 
-  canvas.addEventListener('pointerdown', e => {
-    // Left button only. pointerdown/pointerup fire for the RIGHT button too,
-    // and letting them through here is what broke move orders: the right
-    // button's pointerup ran the selection code, found no soldier under the
-    // cursor, cleared the selection, and by the time contextmenu arrived there
-    // was nothing left to order anywhere.
-    if (e.button !== 0) return;
-    dragging = true; dragMoved = false; lastX = e.clientX; lastY = e.clientY;
-    canvas.setPointerCapture(e.pointerId);
-    if (e.shiftKey && !placement.selected) {
-      boxing = true; boxX = e.clientX; boxY = e.clientY;
-      selBox.style.cssText += ';display:block';
-      selBox.style.left = `${boxX}px`; selBox.style.top = `${boxY}px`;
-      selBox.style.width = '0px'; selBox.style.height = '0px';
-    }
-  });
-  canvas.addEventListener('pointerup', e => {
-    if (e.button !== 0) return;      // see pointerdown
-    if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
-    dragging = false;
+  const clearLong = () => {
+    if (longTimer == null) return;
+    window.clearTimeout(longTimer);
+    longTimer = null;
+  };
 
-    if (boxing) {
-      boxing = false;
-      selBox.style.display = 'none';
+  const startBox = (x: number, y: number) => {
+    boxing = true;
+    boxX = x; boxY = y;
+    selBox.style.display = 'block';
+    selBox.style.left = `${x}px`;
+    selBox.style.top = `${y}px`;
+    selBox.style.width = '0px';
+    selBox.style.height = '0px';
+  };
+
+  const finishBox = (x: number, y: number) => {
+    boxing = false;
+    selBox.style.display = 'none';
+    const tiny = Math.abs(x - boxX) + Math.abs(y - boxY) < TAP_PX;
+    if (tiny) {
+      const w = pickWorld(x, y);
+      if (army.selectAt(w.x, w.z, false)) state.notify('1 selected', 'info');
+    } else {
       // Test in SCREEN space, the space the box was drawn in. A world-space
       // box built from the two corners is a different region entirely once the
       // camera is isometric, and selected nothing.
-      const lx = Math.min(boxX, e.clientX), hx = Math.max(boxX, e.clientX);
-      const ly = Math.min(boxY, e.clientY), hy = Math.max(boxY, e.clientY);
+      const lx = Math.min(boxX, x), hx = Math.max(boxX, x);
+      const ly = Math.min(boxY, y), hy = Math.max(boxY, y);
       const inBox = (px: number, py: number) =>
         px >= lx && px <= hx && py >= ly && py <= hy;
       const n = army.selectWhere(sd => {
@@ -1907,97 +1951,73 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         return inBox(px, py) || inBox(px, py - SOLDIER_PICK_HEIGHT);
       }, false);
       if (n) state.notify(`${n} selected`, 'info');
-      return;
+    }
+    if (isTouchUi() && pad.mode === 'box') {
+      pad.setMode(army.selected.length ? 'move' : 'select');
+    }
+  };
+
+  /** Same job as a desktop right-click: garrison, climb, or march. */
+  function orderSelectedAt(px: number, py: number, attack: boolean): boolean {
+    if (placement.selected || !army.selected.length) return false;
+    const w = pickWorld(px, py);
+    const tx = Math.floor(w.x), tz = Math.floor(w.z);
+
+    // Right-clicking one of your own walls or towers posts them on it
+    // rather than walking them into it.
+    const post = state.buildings.find(b => {
+      if (!canGarrison(b.name)) return false;
+      const [bw, bd] = b.def.footprint;
+      return tx >= b.x && tx < b.x + bw && tz >= b.z && tz < b.z + bd;
+    });
+    if (post) {
+      const climbers = army.selected.filter(s => s.def.climb || s.def.towerEngine);
+      const needStairs = army.selected.some(s => !s.def.climb && !s.def.towerEngine && !s.def.siege);
+      if (needStairs && !wallHasAccess(state.buildings, post.x, post.z)
+          && !climbers.length) {
+        state.notify('Need stairs to reach that wall', 'warn');
+        return true;
+      }
+      const [bw, bd] = post.def.footprint;
+      const n = army.orderGarrison(post.x, post.z,
+                                   post.x + bw / 2, post.z + bd / 2,
+                                   Math.max(bw, bd) * 0.3);
+      state.notify(n ? `${n} to the ${post.def.label.toLowerCase()}`
+                     : 'They cannot reach it', n ? 'info' : 'warn');
+      return true;
     }
 
-    // plain click with nothing being built: pick a soldier, or toggle a gate
-    if (!dragMoved && !placement.selected) {
-      const w = pickWorld(e.clientX, e.clientY);
-      if (pendingOrder) {
-        handlePendingOrder(w.x, w.z);
-        return;
+    // Climb an enemy wall if a ladderman, assassin or siege tower is there.
+    const enemyPost = allEnemyBuildings().find(b => {
+      if (!canGarrison(b.name)) return false;
+      const [bw, bd] = BUILDINGS[b.name].footprint;
+      return tx >= b.x && tx < b.x + bw && tz >= b.z && tz < b.z + bd;
+    });
+    if (enemyPost) {
+      const canClimb = army.selected.some(s => s.def.climb)
+        || army.soldiers.some(s => s.side === PLAYER && s.hp > 0 && s.def.siegeTower
+          && Math.hypot(s.x - enemyPost.x, s.z - enemyPost.z) < 2.6);
+      if (!canClimb) {
+        state.notify('Need laddermen, assassins or a siege tower to climb that', 'warn');
+        return true;
       }
-      if (army.selected.length) {
-        if (!army.selectAt(w.x, w.z, e.shiftKey) && !e.shiftKey) army.clearSelection();
-        return;
-      }
-      const tx = Math.floor(w.x), tz = Math.floor(w.z);
-      const gate = state.buildings.find(b => {
-        if (!b.def.gate) return false;
-        const [bw, bd] = b.def.footprint;
-        return tx >= b.x && tx < b.x + bw && tz >= b.z && tz < b.z + bd;
-      });
-      if (gate) { toggleGate(gate); return; }
-      if (!army.selectAt(w.x, w.z, e.shiftKey) && !e.shiftKey) army.clearSelection();
-      return;
+      const [bw, bd] = BUILDINGS[enemyPost.name].footprint;
+      const n = army.orderGarrison(enemyPost.x, enemyPost.z,
+                                   enemyPost.x + bw / 2, enemyPost.z + bd / 2,
+                                   Math.max(bw, bd) * 0.3);
+      state.notify(n ? `${n} climbing the ${BUILDINGS[enemyPost.name].label.toLowerCase()}`
+                     : 'They cannot reach it', n ? 'info' : 'warn');
+      return true;
     }
 
-    if (!dragMoved && placement.selected) {
-      const pending = placement.selected;
-      const spot = placement.hover;
-      // A walkable building cannot seal anything off, so it skips the test --
-      // which also means painting a large yard never trips "would block the way".
-      if (pending && spot && !BUILDINGS[pending].walkable && !BUILDINGS[pending].gate) {
-        const [pw, pd] = BUILDINGS[pending].footprint;
-        if (wouldSealSomethingOff(spot.x, spot.z, pw, pd)) {
-          paths.fill(spot.x, spot.z, pw, pd, false);
-          state.notify('That would block the way', 'warn');
-          return;
-        }
-        paths.fill(spot.x, spot.z, pw, pd, false);
-      }
-      const built = placement.commit();
-      if (built) {
-        const b = state.buildings[state.buildings.length - 1];
-        const [w, d] = b.def.footprint;
-        markArea(b.x, b.z, w, d);
-        setPathing(b.name, b.x, b.z, b.open);
-        if (b.def.onMoat) {
-          for (let dz = 0; dz < d; dz++) {
-            for (let dx = 0; dx < w; dx++) {
-              const moat = state.buildings.find(m =>
-                m.name === 'moat' && m.x === b.x + dx && m.z === b.z + dz);
-              if (moat) state.removeBuilding(moat);
-            }
-          }
-        }
-        workers.sync();
-        staticDirty = true;
-        if (b.name === 'moat') {
-          state.notify('Peasants will walk out to dig it', 'info');
-        }
-        // Keep the tool in hand for anything laid in runs -- yard squares,
-        // granary bays, curtain wall.
-        if (e.shiftKey || b.def.paintable) refreshOverlay(true);
-        else placement.cancel();
-      }
-      refreshOverlay();
-    }
-  });
-  canvas.addEventListener('pointermove', e => {
-    mouseX = e.clientX; mouseY = e.clientY;
-    if (boxing) {
-      selBox.style.left = `${Math.min(boxX, e.clientX)}px`;
-      selBox.style.top = `${Math.min(boxY, e.clientY)}px`;
-      selBox.style.width = `${Math.abs(e.clientX - boxX)}px`;
-      selBox.style.height = `${Math.abs(e.clientY - boxY)}px`;
-      return;
-    }
-    if (dragging) {
-      if (Math.abs(e.clientX - lastX) + Math.abs(e.clientY - lastY) > 3) dragMoved = true;
-      iso.panByPixels(-(e.clientX - lastX), (e.clientY - lastY));
-      lastX = e.clientX; lastY = e.clientY;
-    }
-  });
-  canvas.addEventListener('wheel', e => {
-    e.preventDefault(); iso.zoomBy(e.deltaY > 0 ? -1 : 1);
-  }, { passive: false });
-  // Double-click a soldier to take every one of his kind. The standard RTS
-  // idiom, and the answer to "how do I select all my archers" without hunting
-  // for a modifier key.
-  canvas.addEventListener('dblclick', e => {
-    if (placement.selected) return;
-    const w = pickWorld(e.clientX, e.clientY);
+    const n = attack ? army.orderAttackMove(w.x, w.z) : army.orderMove(w.x, w.z);
+    if (!n) state.notify('They cannot reach there', 'warn');
+    else if (attack) state.notify(`${n} attack-moving`, 'info');
+    return true;
+  }
+
+  function selectKindAt(px: number, py: number, add: boolean): void {
+    const w = pickWorld(px, py);
     let best: { type: string } | null = null;
     let bestD = 1.0;
     for (const sd of army.soldiers) {
@@ -2005,71 +2025,252 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       if (d < bestD) { bestD = d; best = sd; }
     }
     if (!best) return;
-    const n = army.selectType(best.type, e.shiftKey);
+    const n = army.selectType(best.type, add);
     state.notify(`${n} ${SOLDIER_TYPES[best.type].label.toLowerCase()}` +
                  `${n === 1 ? '' : 's'} selected`, 'info');
+  }
+
+  const placeAtCursor = (shift: boolean) => {
+    const pending = placement.selected;
+    const spot = placement.hover;
+    // A walkable building cannot seal anything off, so it skips the test --
+    // which also means painting a large yard never trips "would block the way".
+    if (pending && spot && !BUILDINGS[pending].walkable && !BUILDINGS[pending].gate) {
+      const [pw, pd] = BUILDINGS[pending].footprint;
+      if (wouldSealSomethingOff(spot.x, spot.z, pw, pd)) {
+        paths.fill(spot.x, spot.z, pw, pd, false);
+        state.notify('That would block the way', 'warn');
+        return;
+      }
+      paths.fill(spot.x, spot.z, pw, pd, false);
+    }
+    const built = placement.commit();
+    if (built) {
+      const b = state.buildings[state.buildings.length - 1];
+      const [w, d] = b.def.footprint;
+      markArea(b.x, b.z, w, d);
+      setPathing(b.name, b.x, b.z, b.open);
+      if (b.def.onMoat) {
+        for (let dz = 0; dz < d; dz++) {
+          for (let dx = 0; dx < w; dx++) {
+            const moat = state.buildings.find(m =>
+              m.name === 'moat' && m.x === b.x + dx && m.z === b.z + dz);
+            if (moat) state.removeBuilding(moat);
+          }
+        }
+      }
+      workers.sync();
+      staticDirty = true;
+      if (b.name === 'moat') {
+        state.notify('Peasants will walk out to dig it', 'info');
+      }
+      // Keep the tool in hand for anything laid in runs -- yard squares,
+      // granary bays, curtain wall.
+      if (shift || b.def.paintable) refreshOverlay(true);
+      else placement.cancel();
+    }
+    refreshOverlay();
+  };
+
+  const onCanvasTap = (px: number, py: number, shift: boolean) => {
+    mouseX = px; mouseY = py;
+    if (placement.selected) {
+      const t = pickTile(px, py);
+      placement.moveTo(t.x, t.z);
+      placeAtCursor(shift);
+      return;
+    }
+    const w = pickWorld(px, py);
+    const touch = isTouchUi();
+    const mode = pad.mode;
+
+    if (touch && mode === 'repair') {
+      repairUnderCursor(px, py);
+      pad.setMode(army.selected.length ? 'move' : 'select');
+      return;
+    }
+    if (touch && mode === 'demolish') {
+      deleteUnderCursor(px, py);
+      pad.setMode(army.selected.length ? 'move' : 'select');
+      return;
+    }
+    if (touch && mode === 'patrol') {
+      if (!pendingOrder || pendingOrder === 'attack') {
+        pendingOrder = { kind: 'patrol', ax: w.x, az: w.z };
+        state.notify('Patrol: tap the other end', 'info');
+      } else {
+        handlePendingOrder(w.x, w.z);
+        pad.setMode('move');
+      }
+      return;
+    }
+    if (pendingOrder) {
+      handlePendingOrder(w.x, w.z);
+      return;
+    }
+    if (touch && army.selected.length && (mode === 'move' || mode === 'attack')) {
+      orderSelectedAt(px, py, mode === 'attack' || shift);
+      return;
+    }
+
+    if (touch) {
+      const now = performance.now();
+      if (now - lastTap.t < 380 && touchDist({ x: px, y: py }, lastTap) < 28) {
+        lastTap = { t: 0, x: 0, y: 0 };
+        selectKindAt(px, py, shift);
+        return;
+      }
+      lastTap = { t: now, x: px, y: py };
+    }
+
+    if (army.selected.length) {
+      if (!army.selectAt(w.x, w.z, shift) && !shift) army.clearSelection();
+      return;
+    }
+    const tx = Math.floor(w.x), tz = Math.floor(w.z);
+    const gate = state.buildings.find(b => {
+      if (!b.def.gate) return false;
+      const [bw, bd] = b.def.footprint;
+      return tx >= b.x && tx < b.x + bw && tz >= b.z && tz < b.z + bd;
+    });
+    if (gate) { toggleGate(gate); return; }
+    if (!army.selectAt(w.x, w.z, shift) && !shift) army.clearSelection();
+  };
+
+  canvas.addEventListener('pointerdown', e => {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY });
+    mouseX = e.clientX; mouseY = e.clientY;
+    // Capturing a touch pointer steals the second finger on some browsers,
+    // which is what pinch is made of. Mouse still needs capture so a drag
+    // that leaves the canvas keeps panning.
+    if (e.pointerType !== 'touch') {
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* */ }
+    }
+    // Left button only. pointerdown/pointerup fire for the RIGHT button too,
+    // and letting them through here is what broke move orders: the right
+    // button's pointerup ran the selection code, found no soldier under the
+    // cursor, cleared the selection, and by the time contextmenu arrived there
+    // was nothing left to order anywhere.
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    clearLong();
+
+    if (pointers.size >= 2) {
+      pinching = true;
+      dragging = false;
+      boxing = false;
+      selBox.style.display = 'none';
+      const pts = [...pointers.values()];
+      pinch0 = touchDist(pts[0], pts[1]);
+      twist0 = touchAngle(pts[0], pts[1]);
+      pinchMid = centroid(pts[0], pts[1]);
+      pinchApplied = 0;
+      twistApplied = 0;
+      return;
+    }
+
+    dragging = true;
+    dragMoved = false;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    const wantBox = !placement.selected && (e.shiftKey || (isTouchUi() && pad.mode === 'box'));
+    if (wantBox) startBox(e.clientX, e.clientY);
+    else if (e.pointerType === 'touch' && !placement.selected) {
+      const id = e.pointerId;
+      const sx = e.clientX, sy = e.clientY;
+      longTimer = window.setTimeout(() => {
+        const p = pointers.get(id);
+        if (!p || pointers.size !== 1 || pinching) return;
+        if (touchDist(p, { x: sx, y: sy }) > TAP_PX) return;
+        dragging = false;
+        startBox(p.x, p.y);
+        pad.setMode('box');
+      }, LONG_MS);
+    }
+  });
+  canvas.addEventListener('pointermove', e => {
+    const rec = pointers.get(e.pointerId);
+    if (rec) { rec.x = e.clientX; rec.y = e.clientY; }
+    mouseX = e.clientX; mouseY = e.clientY;
+    if (pointers.size >= 2) {
+      const pts = [...pointers.values()];
+      const d = touchDist(pts[0], pts[1]);
+      const a = touchAngle(pts[0], pts[1]);
+      const zs = pinchSteps(pinch0, d, pinchApplied);
+      if (zs) { iso.zoomBy(zs); pinchApplied += zs; }
+      const tw = twistSteps(twist0, a, twistApplied);
+      if (tw) { iso.rotateBy(tw); twistApplied += tw; }
+      const mid = centroid(pts[0], pts[1]);
+      iso.panByPixels(-(mid.x - pinchMid.x), mid.y - pinchMid.y);
+      pinchMid = mid;
+      dragging = false;
+      dragMoved = true;
+      return;
+    }
+    if (boxing) {
+      selBox.style.left = `${Math.min(boxX, e.clientX)}px`;
+      selBox.style.top = `${Math.min(boxY, e.clientY)}px`;
+      selBox.style.width = `${Math.abs(e.clientX - boxX)}px`;
+      selBox.style.height = `${Math.abs(e.clientY - boxY)}px`;
+      return;
+    }
+    if (!dragging) return;
+    const slop = e.pointerType === 'touch' ? TAP_PX : 3;
+    if (rec && touchDist(rec, { x: rec.sx, y: rec.sy }) > slop) {
+      dragMoved = true;
+      clearLong();
+    }
+    iso.panByPixels(-(e.clientX - lastX), (e.clientY - lastY));
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  const endPtr = (e: PointerEvent) => {
+    const rec = pointers.get(e.pointerId);
+    pointers.delete(e.pointerId);
+    if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    if (e.pointerType === 'mouse' && e.button !== 0) {
+      dragging = false;
+      return;
+    }
+    clearLong();
+    if (pinching) {
+      if (pointers.size === 0) pinching = false;
+      dragging = false;
+      boxing = false;
+      selBox.style.display = 'none';
+      return;
+    }
+    if (boxing) {
+      finishBox(e.clientX, e.clientY);
+      dragging = false;
+      return;
+    }
+    if (!dragging) return;
+    dragging = false;
+    const moved = rec ? touchDist({ x: e.clientX, y: e.clientY }, { x: rec.sx, y: rec.sy }) : 99;
+    if (dragMoved || moved > TAP_PX) return;
+    onCanvasTap(e.clientX, e.clientY, e.shiftKey);
+  };
+  canvas.addEventListener('pointerup', endPtr);
+  canvas.addEventListener('pointercancel', endPtr);
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault(); iso.zoomBy(e.deltaY > 0 ? -1 : 1);
+  }, { passive: false });
+  // Double-click a soldier to take every one of his kind. The standard RTS
+  // idiom, and the answer to "how do I select all my archers" without hunting
+  // for a modifier key. Touch uses a timed double-tap in onCanvasTap instead:
+  // iOS treats dblclick as a zoom more often than a click.
+  canvas.addEventListener('dblclick', e => {
+    if (isTouchUi() || placement.selected) return;
+    selectKindAt(e.clientX, e.clientY, e.shiftKey);
   });
 
   canvas.addEventListener('contextmenu', e => {
     e.preventDefault();
+    // A long-press on a phone fires this too; that is not an order.
+    if (isTouchUi()) return;
     // Right-click is a move order when troops are selected, and only falls back
     // to cancelling a placement when they are not.
-    if (!placement.selected && army.selected.length) {
-      const w = pickWorld(e.clientX, e.clientY);
-      const tx = Math.floor(w.x), tz = Math.floor(w.z);
-
-      // Right-clicking one of your own walls or towers posts them on it
-      // rather than walking them into it.
-      const post = state.buildings.find(b => {
-        if (!canGarrison(b.name)) return false;
-        const [bw, bd] = b.def.footprint;
-        return tx >= b.x && tx < b.x + bw && tz >= b.z && tz < b.z + bd;
-      });
-      if (post) {
-        const climbers = army.selected.filter(s => s.def.climb || s.def.towerEngine);
-        const needStairs = army.selected.some(s => !s.def.climb && !s.def.towerEngine && !s.def.siege);
-        if (needStairs && !wallHasAccess(state.buildings, post.x, post.z)
-            && !climbers.length) {
-          state.notify('Need stairs to reach that wall', 'warn');
-          return;
-        }
-        const [bw, bd] = post.def.footprint;
-        const n = army.orderGarrison(post.x, post.z,
-                                     post.x + bw / 2, post.z + bd / 2,
-                                     Math.max(bw, bd) * 0.3);
-        state.notify(n ? `${n} to the ${post.def.label.toLowerCase()}`
-                       : 'They cannot reach it', n ? 'info' : 'warn');
-        return;
-      }
-
-      // Climb an enemy wall if a ladderman, assassin or siege tower is there.
-      const enemyPost = allEnemyBuildings().find(b => {
-        if (!canGarrison(b.name)) return false;
-        const [bw, bd] = BUILDINGS[b.name].footprint;
-        return tx >= b.x && tx < b.x + bw && tz >= b.z && tz < b.z + bd;
-      });
-      if (enemyPost) {
-        const canClimb = army.selected.some(s => s.def.climb)
-          || army.soldiers.some(s => s.side === PLAYER && s.hp > 0 && s.def.siegeTower
-            && Math.hypot(s.x - enemyPost.x, s.z - enemyPost.z) < 2.6);
-        if (!canClimb) {
-          state.notify('Need laddermen, assassins or a siege tower to climb that', 'warn');
-          return;
-        }
-        const [bw, bd] = BUILDINGS[enemyPost.name].footprint;
-        const n = army.orderGarrison(enemyPost.x, enemyPost.z,
-                                     enemyPost.x + bw / 2, enemyPost.z + bd / 2,
-                                     Math.max(bw, bd) * 0.3);
-        state.notify(n ? `${n} climbing the ${BUILDINGS[enemyPost.name].label.toLowerCase()}`
-                       : 'They cannot reach it', n ? 'info' : 'warn');
-        return;
-      }
-
-      const n = e.shiftKey ? army.orderAttackMove(w.x, w.z) : army.orderMove(w.x, w.z);
-      if (!n) state.notify('They cannot reach there', 'warn');
-      else if (e.shiftKey) state.notify(`${n} attack-moving`, 'info');
-      return;
-    }
+    if (orderSelectedAt(e.clientX, e.clientY, e.shiftKey)) return;
     placement.cancel();
   });
 
@@ -2144,11 +2345,14 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   })();
 
   const resize = () => {
-    const w = window.innerWidth, h = window.innerHeight;
+    const vv = window.visualViewport;
+    const w = Math.round(vv?.width ?? window.innerWidth);
+    const h = Math.round(vv?.height ?? window.innerHeight);
     renderer.setSize(w, h, false);
     iso.setViewport(viewOverride ? viewOverride.w : w, viewOverride ? viewOverride.h : h);
   };
   window.addEventListener('resize', resize);
+  window.visualViewport?.addEventListener('resize', resize);
   resize();
 
   /** Screen pixel -> tile, refined once against the terrain height there. */
@@ -2591,6 +2795,8 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
 
     renderer.render(scene, iso.camera);
     hud.update();
+    const sel = army.selected;
+    pad.setSelection(sel.length, sel[0]?.stance ?? null);
   }
 
   /**
@@ -2913,6 +3119,8 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
  * one and get a world the save does not fit.
  */
 (async () => {
+  applyTouchClass();
+  lockPageGestures();
   const intent = takeBootIntent();
   const loading = document.getElementById('loading')!;
 

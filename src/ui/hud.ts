@@ -7,6 +7,7 @@ import {
 } from '../game/defs';
 import type { GameState } from '../game/state';
 import type { Placement } from '../game/placement';
+import { applyTouchClass, isTouchUi } from './touch';
 
 /** The views the right-hand panel can show, in dropdown order. */
 const VIEWS = [
@@ -346,6 +347,53 @@ const CSS = `
   #controls .seg { margin-bottom: 6px; }
 }
 
+/* Phone / tablet: the keyboard and the right mouse button are gone, so the
+   HUD has to leave a clear map and make every remaining tap a fat target. */
+html.touch #ui { font-size: 12px; }
+html.touch #topbar {
+  left: 8px; right: 8px; top: env(safe-area-inset-top, 0px);
+  padding: 6px 6px; gap: 0;
+}
+html.touch #topbar .res { padding: 0 5px; }
+html.touch #topbar .res .k { display: none; }
+html.touch #leftcol {
+  left: 6px; top: calc(env(safe-area-inset-top, 0px) + 44px);
+  bottom: calc(118px + env(safe-area-inset-bottom, 0px));
+}
+html.touch #stats { min-width: 0; width: 148px; padding: 7px 8px; }
+html.touch #minimap { width: 112px; height: 112px; padding: 4px; }
+html.touch #minimap canvas { width: 104px; height: 104px; }
+html.touch #buildwrap {
+  position: fixed; left: 0; right: 0;
+  bottom: calc(108px + env(safe-area-inset-bottom, 0px));
+  width: 100%; max-width: none;
+  align-items: stretch; z-index: 41;
+  padding: 0 6px; box-sizing: border-box;
+}
+html.touch #buildbar {
+  width: 100%;
+  grid-template-columns: repeat(6, 1fr);
+}
+html.touch #buildbar button { min-height: 40px; font-size: 10px; padding: 8px 2px; }
+html.touch #buildmenu {
+  width: 100%; max-height: 38vh;
+}
+html.touch #buildmenu button { min-height: 52px; font-size: 11px; }
+html.touch #rightcol {
+  left: 6px; right: 6px; top: auto; bottom: calc(108px + env(safe-area-inset-bottom, 0px));
+  max-height: 52vh; align-items: stretch; z-index: 42;
+}
+html.touch #rightpanel, html.touch #controls, html.touch #market { width: 100%; }
+html.touch #rightpanel.wide { width: 100%; }
+html.touch #controls .hint, html.touch #controls .hintbar { display: none; }
+html.touch #controls .seg button, html.touch #controls .stance button {
+  min-height: 40px; font-size: 11px;
+}
+html.touch #notices {
+  bottom: calc(112px + env(safe-area-inset-bottom, 0px));
+}
+html.touch #ghost { font-size: 13px; padding: 6px 10px; }
+
 #minimap {
   width: 148px; height: 148px; padding: 4px; cursor: pointer;
   image-rendering: pixelated;
@@ -433,6 +481,9 @@ export class Hud {
     this.ghost = document.createElement('div');
     this.ghost.id = 'ghost';
     this.root.appendChild(this.ghost);
+
+    applyTouchClass();
+    if (isTouchUi()) this.rightPanel.classList.add('hidden');
   }
 
   private el(tag: string, parent: HTMLElement, cls = '', id = ''): HTMLElement {
@@ -904,6 +955,17 @@ export class Hud {
   /** T hides or shows the panel entirely. */
   toggleStats(): void {
     this.rightPanel.classList.toggle('hidden');
+  }
+
+  /** Barracks / mercenary / guild recruitment. */
+  openBarracks(): void {
+    this.setView('barracks');
+  }
+
+  /** Close the sheets that cover the map on a phone. */
+  compactForTouch(): void {
+    this.rightPanel.classList.add('hidden');
+    this.openCategory(null);
   }
 
   /** Step to the next view, for a keyboard shortcut. */
