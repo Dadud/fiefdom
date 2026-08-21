@@ -28,14 +28,15 @@ import {
   BUILDINGS, STORE_SPRITES, SOLDIER_TYPES, buildingHp, canGarrison,
   GARRISON_HEIGHT, MARSH_SPEED_FOOT, MARSH_SPEED_SIEGE,
   MOAT_SPEED_FOOT, MOAT_SPEED_SIEGE, PIT_DPS, WELL_RADIUS, WATER_POT_RADIUS,
-  unitSprite, UNIT_TINT, UNIT_SCALE, blocksPath, isFlammable, repairStone, refundFor,
+  unitSprite, UNIT_TINT, UNIT_SCALE, UNIT_KIT, blocksPath, repairStone, refundFor,
   BURN_SECONDS, BURN_RADIUS, BURN_DPS, IGNITE_RADIUS, PAINTED_STORES, PILE_SPRITE,
-  OIL_DUMP_COOLDOWN, OIL_DUMP_RANGE, OIL_DUMP_SECONDS,
-  BUILDING_FIRE_SECONDS, BUILDING_FIRE_DPS, BUILDING_FIRE_SPREAD,
-  HOUSE_FIRE_PER_MIN, MOAT_DIG_SECONDS, MAX_MOAT_DIGGERS, MAX_FIREFIGHTERS,
-  DOUSE_SECONDS, type PaintedStore,
+  HOUSE_FIRE_PER_MIN, ASSEMBLE, type PaintedStore,
 } from './game/defs';
-import { wallHasAccess, wallPath, buildingAt, verifyCastleRules } from './game/castle';
+import { wallHasAccess, wallPath, buildingAt, verifyCastleRules, toggleGateOpen } from './game/castle';
+import {
+  distToFootprint, tryIgnite, tickBuildingFires, tickOilPots, matchOutcome,
+} from './game/siege';
+import { TownWork, syncPriests, tickPriests, type Priest } from './game/town';
 
 /** Both painted stores, for the loops that must treat them identically. */
 const STORE_KINDS: readonly PaintedStore[] = PAINTED_STORES;
@@ -391,6 +392,18 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     wallWalk: (fx, fz, tx, tz) => wallPath(
       [...state.buildings, ...allEnemyBuildings()],
       Math.floor(fx), Math.floor(fz), Math.floor(tx), Math.floor(tz)),
+    igniteAt: (x, z) => {
+      for (const b of state.buildings) {
+        const [w, d] = b.def.footprint;
+        if (distToFootprint(x, z, b.x, b.z, w, d) <= 1.6) ignitePlayer(b);
+      }
+      for (const fac of factions) {
+        for (const b of fac.buildings) {
+          const [w, d] = BUILDINGS[b.name].footprint;
+          if (distToFootprint(x, z, b.x, b.z, w, d) <= 1.6) igniteEnemy(b);
+        }
+      }
+    },
     siegeTarget: (s) => {
       // Whose stone this engine is here to break.
       let best: { x: number; z: number; dist: number; hit(n: number): void } | null = null;
@@ -719,12 +732,17 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   };
   hud.selectionInfo = () => {
     const sel = army.selected;
-    return { n: sel.length, stance: sel[0]?.stance ?? null };
+    return {
+      n: sel.length,
+      stance: sel[0]?.stance ?? null,
+      engineers: sel.filter(s => s.type === 'engineer' && !s.assemble).length,
+    };
   };
   hud.onStance = st => {
     const n = army.setStance(st);
     if (n) state.notify(`${n} ${st.replace('_', ' ')}`, 'info');
   };
+  hud.onAssemble = type => assembleEngine(type);
   hud.minimapSample = () => ({
     w: MAP_W, h: MAP_H,
     buildings: [
@@ -1443,49 +1461,41 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     }
   }
 
-  function quenchAt(x: number, z: number, w: number, d: number): boolean {
-    const cx = x + w / 2, cz = z + d / 2;
-    return state.buildings.some(q => {
-      if (q.name !== 'well' && q.name !== 'water_pot') return false;
-      const [qw, qd] = q.def.footprint;
-      const r = q.name === 'well' ? WELL_RADIUS : WATER_POT_RADIUS;
-      return Math.hypot(q.x + qw / 2 - cx, q.z + qd / 2 - cz) <= r;
-    });
+  function quenchWells(): { name: string; x: number; z: number; footprint: [number, number] }[] {
+    return state.buildings
+      .filter(b => b.name === 'well' || b.name === 'water_pot')
+      .map(b => ({ name: b.name, x: b.x, z: b.z, footprint: b.def.footprint }));
   }
 
   function ignitePlayer(b: PlacedBuilding): void {
-    if (!isFlammable(b.name) || quenchAt(b.x, b.z, b.def.footprint[0], b.def.footprint[1])) return;
-    b.ablaze = Math.max(b.ablaze, BUILDING_FIRE_SECONDS);
+    tryIgnite(b, quenchWells());
   }
 
   function igniteEnemy(b: EnemyBuilding): void {
-    const def = BUILDINGS[b.name];
-    if (!def || !isFlammable(b.name)) return;
-    const [w, d] = def.footprint;
-    if (quenchAt(b.x, b.z, w, d)) return;
-    b.ablaze = Math.max(b.ablaze, BUILDING_FIRE_SECONDS);
+    tryIgnite(b, quenchWells());
   }
 
   /**
    * Oil pots, building fires, slaves with torches, dog cages, walking priests.
    */
   function updateCastle(dt: number): void {
-    for (const pot of state.buildings) {
-      if (pot.name !== 'oil_pot') continue;
-      pot.cool = Math.max(0, pot.cool - dt);
-      if (pot.cool > 0 || (state.stock.oil ?? 0) < 1) continue;
-      const cx = pot.x + 0.5, cz = pot.z + 0.5;
-      const under = army.soldiers.filter(s =>
-        s.side !== PLAYER && s.hp > 0 && !s.garrison
-        && Math.hypot(s.x - cx, s.z - cz) <= OIL_DUMP_RANGE);
-      if (!under.length) continue;
-      state.consume('oil', 1);
-      pot.cool = OIL_DUMP_COOLDOWN;
-      fires.push({ x: pot.x, z: pot.z, until: state.elapsed + OIL_DUMP_SECONDS,
-                   seed: (pot.x * 3 + pot.z) & 7 });
-      for (const s of under) s.hp -= 18;
-      state.notify('Boiling oil!', 'info');
+    const crew = army.mine.filter(s => s.type === 'engineer');
+    const dumped = tickOilPots(
+      state.buildings.filter(b => b.name === 'oil_pot'),
+      state.stock.oil ?? 0,
+      state.elapsed,
+      dt,
+      army.soldiers.filter(s => s.side !== PLAYER),
+      crew,
+    );
+    if (dumped.oil !== (state.stock.oil ?? 0)) {
+      const used = (state.stock.oil ?? 0) - dumped.oil;
+      if (used > 0) state.consume('oil', used);
     }
+    for (const f of dumped.fires) {
+      fires.push({ x: f.x, z: f.z, until: f.until, seed: (f.x * 3 + f.z) & 7 });
+    }
+    if (dumped.dumped) state.notify('Boiling oil!', 'info');
 
     for (const f of fires) {
       const cx = f.x + 0.5, cz = f.z + 0.5;
@@ -1518,36 +1528,14 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       }
     }
 
-    for (const b of [...state.buildings]) {
-      if (b.ablaze <= 0) continue;
-      if (quenchAt(b.x, b.z, b.def.footprint[0], b.def.footprint[1])) { b.ablaze = 0; continue; }
-      b.ablaze -= dt;
-      damagePlayerBuilding(b, BUILDING_FIRE_DPS * dt);
-      if (b.ablaze <= 0 || !state.buildings.includes(b)) continue;
-      for (const o of state.buildings) {
-        if (o === b || o.ablaze > 0) continue;
-        const [w, d] = o.def.footprint;
-        if (distToFootprint(b.x + b.def.footprint[0] / 2, b.z + b.def.footprint[1] / 2,
-                            o.x, o.z, w, d) <= BUILDING_FIRE_SPREAD) ignitePlayer(o);
-      }
-    }
-
+    const wells = quenchWells();
+    tickBuildingFires(state.buildings, wells, dt, (b, amount) => {
+      damagePlayerBuilding(b, amount);
+    });
     for (const fac of factions) {
-      for (const b of [...fac.buildings]) {
-        if (b.ablaze <= 0) continue;
-        const def = BUILDINGS[b.name];
-        const [w, d] = def.footprint;
-        if (quenchAt(b.x, b.z, w, d)) { b.ablaze = 0; continue; }
-        b.ablaze -= dt;
-        damageEnemyBuilding(fac, b, BUILDING_FIRE_DPS * dt);
-        if (b.ablaze <= 0 || !fac.buildings.includes(b)) continue;
-        for (const o of fac.buildings) {
-          if (o === b || o.ablaze > 0) continue;
-          const [ow, od] = BUILDINGS[o.name].footprint;
-          if (distToFootprint(b.x + w / 2, b.z + d / 2, o.x, o.z, ow, od)
-              <= BUILDING_FIRE_SPREAD) igniteEnemy(o);
-        }
-      }
+      tickBuildingFires(fac.buildings, wells, dt, (b, amount) => {
+        damageEnemyBuilding(fac, b, amount);
+      });
     }
 
     for (const h of state.buildings) {
@@ -1568,45 +1556,12 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     }
 
     const homes = state.buildings.filter(b => (b.def.priests ?? 0) > 0);
-    const want = homes.reduce((n, b) => n + (b.def.priests ?? 0), 0);
-    while (priests.length < want) {
-      const h = homes[priests.length % Math.max(1, homes.length)];
-      if (!h) break;
-      priests.push({
-        x: h.x + 1, z: h.z + 1, tx: h.x + 1, tz: h.z + 1,
-        heading: 0, phase: Math.random(), moving: false,
-        homeX: h.x + 1, homeZ: h.z + 1,
-      });
-    }
-    if (priests.length > want) priests.length = want;
-    const houses = state.buildings.filter(b => b.name === 'hovel' || b.name === 'keep');
-    for (const p of priests) {
-      p.phase += dt;
-      if (!p.moving) {
-        const dest = houses[Math.floor(Math.random() * Math.max(1, houses.length))] ?? null;
-        p.tx = dest ? dest.x + 1 + (Math.random() - 0.5) * 2 : p.homeX;
-        p.tz = dest ? dest.z + dest.def.footprint[1] + 0.6 : p.homeZ;
-        p.moving = true;
-      }
-      const dx = p.tx - p.x, dz = p.tz - p.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist < 0.15) { p.moving = false; continue; }
-      const step = 1.15 * dt;
-      p.heading = Math.atan2(dz, dx);
-      const t = Math.min(1, step / dist);
-      p.x += dx * t; p.z += dz * t;
-    }
-    updateTownJobs(dt);
-  }
-
-  /** Distance from a point to the nearest edge of a footprint. */
-  function distToFootprint(px: number, pz: number,
-                           bx: number, bz: number, w: number, d: number): number {
-    // Clamp onto the rectangle. Measuring to the CENTRE would have a catapult
-    // stop a whole keep-width short of a keep and never reach it.
-    const cx = Math.max(bx, Math.min(px, bx + w));
-    const cz = Math.max(bz, Math.min(pz, bz + d));
-    return Math.hypot(px - cx, pz - cz);
+    syncPriests(priests, homes);
+    const houses = state.buildings
+      .filter(b => b.name === 'hovel' || b.name === 'keep')
+      .map(b => ({ x: b.x, z: b.z, footprint: b.def.footprint }));
+    tickPriests(priests, houses, dt);
+    town.update(dt);
   }
 
   /** Name of whichever building owns a tile, player's or the lord's. */
@@ -1700,7 +1655,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     f.defeated = true;
     f.lord.defeated = true;
     state.notify(reason, 'info');
-    if (!factions.some(o => !o.defeated)) endGame('win');
+    if (matchOutcome(true, factions.map(f => !f.defeated)) === 'win') endGame('win');
   }
 
   /**
@@ -1861,190 +1816,18 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   let pendingOrder: null | 'attack' | { kind: 'patrol'; ax: number; az: number } = null;
   let ended: 'win' | 'lose' | null = null;
   const dogsLoosed = new Set<number>();
-  const priests: {
-    x: number; z: number; tx: number; tz: number;
-    heading: number; phase: number; moving: boolean;
-    homeX: number; homeZ: number;
-  }[] = [];
-
-  /**
-   * Idle peasants sent out to dig a moat or drown a fire.
-   *
-   * They come out of `state.idle` the way a recruit does, so the campfire
-   * shrinks while they work and they are not also staffed into a farm. Home
-   * they go when the job is done, idle again.
-   */
-  interface TownJob {
-    kind: 'dig' | 'douse';
-    x: number; z: number; tx: number; tz: number;
-    heading: number; phase: number; moving: boolean;
-    path: { x: number; z: number }[];
-    timer: number;
-    /** Moat tile, or the burning building's origin. */
-    tileX: number; tileZ: number;
-    buildingId: number;
-    stage: 'toWater' | 'toWork' | 'working' | 'home';
-    clip: 'walk' | 'idle' | 'dig';
-  }
-  const townJobs: TownJob[] = [];
-
-  function jobSpawn(): { x: number; z: number } {
-    return firePosts[0] ?? { x: fire.x, z: fire.z };
-  }
-
-  function jobGo(j: TownJob, x: number, z: number, stage: TownJob['stage']): void {
-    j.tx = x; j.tz = z; j.stage = stage; j.moving = true; j.clip = 'walk';
-    const route = paths.find(Math.floor(j.x), Math.floor(j.z), Math.floor(x), Math.floor(z));
-    j.path = route ? route.slice() : [];
-  }
-
-  function finishJob(j: TownJob): void {
-    state.idle += 1;
-    const i = townJobs.indexOf(j);
-    if (i >= 0) townJobs.splice(i, 1);
-  }
-
-  function nearestWater(x: number, z: number): { x: number; z: number } | null {
-    let best: { x: number; z: number } | null = null;
-    let bestD = Infinity;
-    for (const b of state.buildings) {
-      if (b.name !== 'well' && b.name !== 'water_pot') continue;
-      const [w, d] = b.def.footprint;
-      const cx = b.x + w / 2, cz = b.z + d + 0.45;
-      const dist = (cx - x) ** 2 + (cz - z) ** 2;
-      if (dist < bestD) { bestD = dist; best = { x: cx, z: cz }; }
-    }
-    return best;
-  }
-
-  function updateTownJobs(dt: number): void {
-    // Drop jobs whose target has vanished or finished.
-    for (let i = townJobs.length - 1; i >= 0; i--) {
-      const j = townJobs[i];
-      if (j.stage === 'home') continue;
-      if (j.kind === 'dig') {
-        const tile = state.buildings.find(b => b.id === j.buildingId);
-        if (!tile || tile.dug) { jobGo(j, fire.x, fire.z, 'home'); }
-      } else {
-        const b = state.buildings.find(o => o.id === j.buildingId);
-        if (!b || b.ablaze <= 0) { jobGo(j, fire.x, fire.z, 'home'); }
-      }
-    }
-
-    const claimed = new Set(townJobs
-      .filter(j => j.stage !== 'home')
-      .map(j => `${j.kind}:${j.buildingId}`));
-
-    const firesOut = state.buildings.filter(b => b.ablaze > 0
-      && !claimed.has(`douse:${b.id}`)
-      && !quenchAt(b.x, b.z, b.def.footprint[0], b.def.footprint[1]));
-    const undug = state.buildings.filter(b => b.name === 'moat' && !b.dug
-      && !claimed.has(`dig:${b.id}`));
-
-    while (townJobs.filter(j => j.kind === 'douse' && j.stage !== 'home').length < MAX_FIREFIGHTERS
-           && state.idle > 0 && firesOut.length) {
-      const b = firesOut.shift()!;
-      const water = nearestWater(b.x, b.z);
-      if (!water) {
-        state.notify('Need a well or water pot to fight fires', 'warn');
-        break;
-      }
-      state.idle -= 1;
-      const spawn = jobSpawn();
-      const j: TownJob = {
-        kind: 'douse', x: spawn.x, z: spawn.z, tx: water.x, tz: water.z,
-        heading: 0, phase: Math.random(), moving: true, path: [],
-        timer: DOUSE_SECONDS, tileX: b.x, tileZ: b.z, buildingId: b.id,
-        stage: 'toWater', clip: 'walk',
-      };
-      jobGo(j, water.x, water.z, 'toWater');
-      townJobs.push(j);
-    }
-
-    while (townJobs.filter(j => j.kind === 'dig' && j.stage !== 'home').length < MAX_MOAT_DIGGERS
-           && state.idle > 0 && undug.length) {
-      const tile = undug.shift()!;
-      state.idle -= 1;
-      const spawn = jobSpawn();
-      const j: TownJob = {
-        kind: 'dig', x: spawn.x, z: spawn.z, tx: tile.x + 0.5, tz: tile.z + 0.5,
-        heading: 0, phase: Math.random(), moving: true, path: [],
-        timer: MOAT_DIG_SECONDS, tileX: tile.x, tileZ: tile.z, buildingId: tile.id,
-        stage: 'toWork', clip: 'walk',
-      };
-      jobGo(j, tile.x + 0.5, tile.z + 0.5, 'toWork');
-      townJobs.push(j);
-    }
-
-    const done: TownJob[] = [];
-    for (const j of townJobs) {
-      j.phase += dt;
-      if (j.stage === 'working') {
-        j.moving = false;
-        j.clip = 'dig';
-        j.timer -= dt;
-        if (j.timer > 0) continue;
-        if (j.kind === 'dig') {
-          const tile = state.buildings.find(b => b.id === j.buildingId);
-          if (tile) { tile.dug = true; staticDirty = true; }
-          const next = state.buildings.find(b => b.name === 'moat' && !b.dug
-            && !townJobs.some(o => o !== j && o.kind === 'dig' && o.buildingId === b.id));
-          if (next) {
-            j.buildingId = next.id; j.tileX = next.x; j.tileZ = next.z;
-            j.timer = MOAT_DIG_SECONDS;
-            jobGo(j, next.x + 0.5, next.z + 0.5, 'toWork');
-          } else {
-            jobGo(j, fire.x, fire.z, 'home');
-          }
-        } else {
-          const b = state.buildings.find(o => o.id === j.buildingId);
-          if (b) b.ablaze = 0;
-          const next = state.buildings.find(o => o.ablaze > 0
-            && !townJobs.some(p => p !== j && p.kind === 'douse' && p.buildingId === o.id));
-          if (next) {
-            const water = nearestWater(next.x, next.z);
-            j.buildingId = next.id; j.tileX = next.x; j.tileZ = next.z;
-            j.timer = DOUSE_SECONDS;
-            if (water) jobGo(j, water.x, water.z, 'toWater');
-            else jobGo(j, fire.x, fire.z, 'home');
-          } else {
-            jobGo(j, fire.x, fire.z, 'home');
-          }
-        }
-        continue;
-      }
-
-      if (!j.moving) continue;
-      let budget = 1.45 * dt;
-      while (budget > 0) {
-        const wp = j.path.length ? j.path[0] : { x: j.tx, z: j.tz };
-        const dx = wp.x - j.x, dz = wp.z - j.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 0.12) {
-          if (j.path.length) { j.path.shift(); continue; }
-          j.moving = false;
-          if (j.stage === 'home') { done.push(j); break; }
-          if (j.stage === 'toWater') {
-            jobGo(j, j.tileX + 0.5, j.tileZ + 0.6, 'toWork');
-            break;
-          }
-          j.stage = 'working';
-          j.clip = 'dig';
-          break;
-        }
-        j.heading = Math.atan2(dz, dx);
-        const step = Math.min(budget, dist);
-        j.x += (dx / dist) * step;
-        j.z += (dz / dist) * step;
-        budget -= step;
-      }
-    }
-    for (const j of done) finishJob(j);
-  }
+  const priests: Priest[] = [];
+  const town = new TownWork(state, {
+    findPath: (fx, fz, tx, tz) =>
+      paths.find(Math.floor(fx), Math.floor(fz), Math.floor(tx), Math.floor(tz)),
+    spawn: () => firePosts[0] ?? { x: fire.x, z: fire.z },
+    home: () => ({ x: fire.x, z: fire.z }),
+    onChanged: () => { staticDirty = true; },
+  });
 
   function toggleGate(b: PlacedBuilding): void {
-    if (!b.def.gate) return;
-    b.open = !b.open;
+    const open = toggleGateOpen(b);
+    if (open === null) return;
     const [w, d] = b.def.footprint;
     markSolid(b.x, b.z, w, d, blocksPath(b.def, b.open));
     staticDirty = true;
@@ -2457,6 +2240,34 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     return 'ok';
   }
 
+  /**
+   * Selected engineers become a siege engine. Gold and timber are spent here;
+   * the men themselves are the crew.
+   */
+  function assembleEngine(type: string): string {
+    const spec = ASSEMBLE[type];
+    const def = SOLDIER_TYPES[type];
+    if (!spec || !def) return 'Unknown engine';
+    const ready = army.selected.filter(s => s.type === 'engineer' && !s.assemble && s.hp > 0);
+    if (ready.length < spec.crew) {
+      return spec.crew === 1
+        ? 'Select an engineer to assemble that'
+        : `Need ${spec.crew} engineers to assemble a ${def.label.toLowerCase()}`;
+    }
+    if (state.gold < def.gold) return 'Not enough gold';
+    if (!state.canAfford(def.cost)) {
+      const missing = Object.entries(def.cost)
+        .filter(([r, n]) => state.stock[r as never] < (n ?? 0)).map(([r]) => r);
+      return `Not enough ${missing.join(' and ')}`;
+    }
+    state.gold -= def.gold;
+    state.spend(def.cost);
+    const n = army.orderAssemble(type);
+    if (!n) return 'They cannot assemble here';
+    state.notify(`${def.label}: ${n} engineer${n === 1 ? '' : 's'} assembling`, 'info');
+    return 'ok';
+  }
+
   function pickTile(px: number, py: number): { x: number; z: number } {
     let p = iso.screenToGround(px, py, iso.target.y);
     p = iso.screenToGround(px, py, terrain.heightAt(p.x, p.z));
@@ -2649,7 +2460,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       addFigure(p.x, p.z, p.heading, p.moving ? 'walk' : 'idle', p.phase,
                 [1.35, 1.28, 0.85]);
     }
-    for (const j of townJobs) {
+    for (const j of town.jobs) {
       addFigure(j.x, j.z, j.heading, j.clip, j.phase,
                 j.kind === 'douse' ? [0.80, 1.05, 1.30] : undefined);
     }
@@ -2696,6 +2507,19 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
           key: `tunnel_dirt_${rot}`, x: ax, z: az,
           y: terrain.heightAt(sd.x, sd.z),
           bias: footprintDepthBias(1, 1, rot) - 0.2,
+          depth: depthKey(sd.x, sd.z, rot),
+        });
+      }
+      const gear = UNIT_KIT[sd.type];
+      if (gear && atlas.frames[`${gear}_${rot}`]) {
+        const back = gear === 'kit_horse' ? -0.22 : gear === 'kit_banner' ? 0.12 : 0;
+        figures.push({
+          key: `${gear}_${rot}`,
+          x: sd.x + Math.cos(sd.heading) * back,
+          z: sd.z + Math.sin(sd.heading) * back,
+          y: terrain.heightAt(sd.x, sd.z) + lift
+            + (gear === 'kit_banner' ? 0.45 : gear === 'kit_dog' ? -0.05 : 0.08),
+          bias: footprintDepthBias(1, 1, rot) + 0.35,
           depth: depthKey(sd.x, sd.z, rot),
         });
       }
