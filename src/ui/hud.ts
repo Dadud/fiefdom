@@ -2,7 +2,7 @@ import {
   BUILDINGS, BUILD_MENU, PRICES, RATIONS, RATION_LEVELS, TAX_LEVELS,
   RESOURCE_LABELS, ALL_RESOURCES, FOOD_RESOURCES, WEAPON_RESOURCES,
   SOLDIER_TYPES, SOLDIER_ORDER, currentProduction,
-  STANCES, STANCE_LABEL,
+  STANCES, STANCE_LABEL, ASSEMBLE, ASSEMBLE_ORDER,
   type RationLevel, type Resource, type SoldierType, type Stance,
 } from '../game/defs';
 import type { GameState } from '../game/state';
@@ -354,6 +354,12 @@ const CSS = `
 #controls .stance { display: flex; gap: 4px; margin: 4px 0 8px; }
 #controls .stance button { flex: 1; padding: 4px 2px; font-size: 9px; }
 #controls .stance button.on { background: rgba(240,200,105,.22); border-color: var(--gold); color: #fff; }
+#controls .assemble { display: none; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
+#controls .assemble.show { display: flex; }
+#controls .assemble-lbl { display: none; }
+#controls .assemble-lbl.show { display: block; }
+#controls .assemble button { flex: 1 1 46%; padding: 4px 3px; font-size: 9px; }
+#controls .assemble button:hover { border-color: var(--gold); }
 
 #ghost { position: absolute; padding: 4px 8px; font-size: 11px; border-radius: 3px;
   background: rgba(24,19,12,.93); border: 1px solid var(--edge);
@@ -371,6 +377,7 @@ export class Hud {
   private openGroup: number | null = null;
   private lastGroup = 0;
   private controls!: HTMLElement;
+  private assembleBox!: HTMLElement;
   private marketPanel!: HTMLElement;
   private rightPanel!: HTMLElement;
   private viewSelect!: HTMLSelectElement;
@@ -388,8 +395,10 @@ export class Hud {
   armyCounts: () => Record<string, number> = () => ({});
   /** How many enemies are on the map, for the alarm in the stats panel. */
   enemyCount: () => number = () => 0;
-  selectionInfo: () => { n: number; stance: Stance | null } = () => ({ n: 0, stance: null });
+  selectionInfo: () => { n: number; stance: Stance | null; engineers: number } =
+    () => ({ n: 0, stance: null, engineers: 0 });
   onStance: (s: Stance) => void = () => {};
+  onAssemble: (type: string) => string = () => 'Select engineers';
   minimapSample: () => {
     w: number; h: number;
     buildings: { x: number; z: number; w: number; d: number; enemy: boolean }[];
@@ -589,6 +598,8 @@ export class Hud {
       'posted men walk the battlements to another wall<br>' +
       'click a <b>gate</b> to open or close it<br>' +
       'idle peasants <b>dig</b> the moat you paint; wells fight fires<br>' +
+      'select <b>engineers</b> to assemble rams, catapults and towers<br>' +
+      'an engineer at an <b>oil pot</b> dumps boiling oil<br>' +
       '<b>Z/X/V</b> stance &nbsp; <b>C</b> repair &nbsp; <b>X</b> demolish<br>' +
       '<b>F</b> lights your pitch ditches &nbsp; <b>Esc</b> pause / save';
 
@@ -600,6 +611,23 @@ export class Hud {
       b.textContent = STANCE_LABEL[s];
       b.onclick = () => this.onStance(s);
       st.appendChild(b);
+    }
+
+    this.el('div', this.controls, 'lbl assemble-lbl').textContent = 'Assemble';
+    this.assembleBox = this.el('div', this.controls, 'assemble');
+    for (const name of ASSEMBLE_ORDER) {
+      const t = SOLDIER_TYPES[name];
+      const spec = ASSEMBLE[name];
+      if (!t || !spec) continue;
+      const b = document.createElement('button');
+      b.dataset.assemble = name;
+      b.textContent = spec.crew > 1 ? `${t.label} (${spec.crew})` : t.label;
+      b.title = `${t.description} ${spec.crew} engineer${spec.crew === 1 ? '' : 's'}.`;
+      b.onclick = () => {
+        const r = this.onAssemble(name);
+        if (r !== 'ok') this.state.notify(r, 'warn');
+      };
+      this.assembleBox.appendChild(b);
     }
   }
 
@@ -642,7 +670,7 @@ export class Hud {
         warn: 'Build a siege camp to make engines.',
         role: 'nosiege' },
       { from: 'engineers_guild', title: "Engineer's Guild",
-        warn: "Build an engineer's guild for ladders, towers and shields.",
+        warn: "Build an engineer's guild. Engineers assemble engines in the field.",
         role: 'noeng' },
       { from: 'tunnelers_guild', title: "Tunneler's Guild",
         warn: "Build a tunneler's guild to undermine walls.",
@@ -1154,6 +1182,10 @@ export class Hud {
       const info = this.selectionInfo();
       el.classList.toggle('on', info.n > 0 && info.stance === el.dataset.stance);
     }
+    const info = this.selectionInfo();
+    this.assembleBox.classList.toggle('show', info.engineers > 0);
+    const assembleLbl = this.controls.querySelector('.assemble-lbl') as HTMLElement | null;
+    if (assembleLbl) assembleLbl.classList.toggle('show', info.engineers > 0);
 
     this.paintMinimap();
 

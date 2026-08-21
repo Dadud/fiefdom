@@ -84,12 +84,99 @@ def tunnel_dirt(rot: int) -> Image.Image:
     return img
 
 
+def kit_horse(rot: int) -> Image.Image:
+    img = Image.new("RGBA", (36, 22), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((2, 8, 28, 20), fill=(90, 60, 30, 255), outline=(50, 32, 14, 255))
+    d.ellipse((22, 2, 34, 16), fill=(90, 60, 30, 255), outline=(50, 32, 14, 255))
+    d.rectangle((6, 18, 9, 21), fill=(40, 25, 10, 255))
+    d.rectangle((20, 18, 23, 21), fill=(40, 25, 10, 255))
+    if rot in (1, 3):
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    return img
+
+
+def kit_banner(rot: int) -> Image.Image:
+    img = Image.new("RGBA", (16, 36), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle((7, 1, 9, 34), fill=(70, 55, 35, 255))
+    d.polygon([(9, 2), (15, 8), (9, 14)], fill=(200, 40, 40, 255), outline=(120, 20, 20, 255))
+    if rot in (1, 3):
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    return img
+
+
+def kit_dog(rot: int) -> Image.Image:
+    img = Image.new("RGBA", (22, 14), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((1, 5, 16, 13), fill=(120, 85, 50, 255))
+    d.ellipse((13, 1, 21, 10), fill=(120, 85, 50, 255))
+    d.polygon([(16, 1), (20, 0), (18, 4)], fill=(90, 60, 35, 255))
+    if rot in (1, 3):
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    return img
+
+
+def kit_pike(rot: int) -> Image.Image:
+    img = Image.new("RGBA", (10, 44), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle((4, 6, 6, 42), fill=(110, 80, 40, 255))
+    d.polygon([(5, 0), (9, 8), (5, 10), (1, 8)], fill=(160, 160, 170, 255))
+    return img
+
+
+def kit_mace(rot: int) -> Image.Image:
+    img = Image.new("RGBA", (14, 28), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle((6, 10, 8, 26), fill=(90, 65, 35, 255))
+    d.ellipse((2, 1, 12, 12), fill=(150, 145, 130, 255), outline=(80, 75, 65, 255))
+    return img
+
+
+def kit_crossbow(rot: int) -> Image.Image:
+    img = Image.new("RGBA", (26, 14), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle((2, 6, 24, 8), fill=(70, 50, 30, 255))
+    d.rectangle((10, 2, 12, 12), fill=(90, 70, 40, 255))
+    d.arc((0, 1, 14, 13), 90, 270, fill=(50, 40, 30, 255), width=2)
+    if rot in (1, 3):
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    return img
+
+
+def kit_cape(rot: int) -> Image.Image:
+    img = Image.new("RGBA", (20, 24), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.polygon([(10, 2), (18, 22), (2, 22)], fill=(40, 30, 50, 220), outline=(20, 15, 25, 255))
+    if rot in (1, 3):
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    return img
+
+
+def kit_shield(rot: int) -> Image.Image:
+    img = Image.new("RGBA", (18, 24), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((1, 1, 16, 22), radius=4, fill=(180, 175, 155, 255), outline=(80, 75, 60, 255))
+    d.ellipse((6, 8, 12, 14), fill=(140, 50, 40, 255))
+    if rot in (1, 3):
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    return img
+
+
 MAKERS = {
     "missile_arrow": (arrow, 14, 5),
     "missile_bolt": (bolt, 11, 4),
     "missile_stone": (stone, 7, 7),
     "siege_ladder": (ladder, 9, 42),
     "tunnel_dirt": (tunnel_dirt, 14, 14),
+    "kit_horse": (kit_horse, 18, 20),
+    "kit_banner": (kit_banner, 8, 34),
+    "kit_dog": (kit_dog, 11, 13),
+    "kit_pike": (kit_pike, 5, 42),
+    "kit_mace": (kit_mace, 7, 26),
+    "kit_crossbow": (kit_crossbow, 13, 12),
+    "kit_cape": (kit_cape, 10, 22),
+    "kit_shield": (kit_shield, 9, 22),
 }
 
 
@@ -107,7 +194,7 @@ def main() -> None:
             added += 1
         print(f"wrote {name} x4")
     JSON_PATH.write_text(json.dumps(atlas, indent=2) + "\n")
-    print(f"done, {added} missile/ladder pngs")
+    print(f"done, {added} missile/kit pngs")
 
 
 if __name__ == "__main__":
