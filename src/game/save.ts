@@ -12,7 +12,7 @@ import type { MapDef } from './maps';
  * trees have been felled.
  */
 
-export const SAVE_VERSION = 6;
+export const SAVE_VERSION = 7;
 export const SLOTS = 3;
 
 const KEY = (slot: number) => `fiefdom.save.${slot}`;
@@ -27,6 +27,8 @@ export interface SavedBuilding {
   o?: 0 | 1;
   /** Seconds of fire remaining. */
   a?: number;
+  /** Diggable tile finished=1, still a mark=0. Omitted when the building does not dig. */
+  d?: 0 | 1;
 }
 
 export interface SavedSoldier {

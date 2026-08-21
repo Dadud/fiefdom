@@ -67,6 +67,14 @@ export interface Soldier {
   stance: Stance;
   /** Two-point patrol. `toB` is which end he is walking toward. */
   patrol: { ax: number; az: number; bx: number; bz: number; toB: boolean } | null;
+  /**
+   * Walking the battlements rather than the ground.
+   *
+   * Posted men are otherwise frozen: the movement pass skips anyone with a
+   * garrison so they keep their height and cover. A wall-walk is the exception
+   * -- he stays posted while the path is along connected walkway tiles.
+   */
+  wallWalk: boolean;
 }
 
 /** What a siege engine has found to knock down. */
@@ -92,6 +100,13 @@ export interface ArmyWorld {
   groundSpeed?(x: number, z: number, siege: boolean): number;
   /** Nearest building of the OTHER side that this engine could break. */
   siegeTarget?(s: Soldier): SiegeTarget | null;
+  /**
+   * Route along connected battlements. Null if the tiles do not join.
+   *
+   * Ground A* treats walls as solid, so posting from one wall tile to another
+   * has to use this or the man climbs down.
+   */
+  wallWalk?(fromX: number, fromZ: number, toX: number, toZ: number): PathNode[] | null;
 }
 
 /** Tiles from a click within which a soldier counts as clicked. */
@@ -129,7 +144,7 @@ export class Army {
       hp: def.hp, moving: false, selected: false,
       path: [], tx: x, tz: z,
       target: null, cooldown: Math.random() * 0.4, swing: 0, ordered: false,
-      garrison: null, mountAt: null, stance: 'aggressive', patrol: null,
+      garrison: null, mountAt: null, stance: 'aggressive', patrol: null, wallWalk: false,
     };
     this.soldiers.push(s);
     return s;
@@ -212,6 +227,7 @@ export class Army {
       s.garrison = null;
       s.mountAt = null;
       s.patrol = null;
+      s.wallWalk = false;
       n++;
     });
     return n;
@@ -234,6 +250,7 @@ export class Army {
       s.garrison = null;
       s.mountAt = null;
       s.patrol = { ax, az, bx, bz, toB: true };
+      s.wallWalk = false;
       n++;
     }
     return n;
@@ -317,14 +334,38 @@ export class Army {
   postTo(s: Soldier, x: number, z: number, cx: number, cz: number,
          spread = 0.55): boolean {
     if (s.def.siege && !s.def.towerEngine) return false;
-    if (!this.send(s, cx, cz)) return false;
     const n = this.garrisonOf(x, z).length
       + this.soldiers.filter(o => o.mountAt
           && o.mountAt.x === x && o.mountAt.z === z).length;
     const a = (n % 8) / 8 * Math.PI * 2;
     const r = n === 0 ? 0 : spread * (1 + Math.floor(n / 8) * 0.5);
-    s.mountAt = { x, z, sx: cx + Math.cos(a) * r, sz: cz + Math.sin(a) * r };
+    const stand = { x, z, sx: cx + Math.cos(a) * r, sz: cz + Math.sin(a) * r };
+
+    // Already on the wall, and the new post joins this one: walk the walkway.
+    if (s.garrison && this.world.wallWalk) {
+      const route = this.world.wallWalk(
+        Math.floor(s.x), Math.floor(s.z), Math.floor(cx), Math.floor(cz));
+      if (route) {
+        s.path = route.slice();
+        const tail = s.path.length ? s.path[s.path.length - 1] : { x: s.x, z: s.z };
+        if (Math.hypot(tail.x - stand.sx, tail.z - stand.sz) > 0.05) {
+          s.path.push({ x: stand.sx, z: stand.sz });
+        }
+        s.tx = stand.sx; s.tz = stand.sz;
+        s.moving = true;
+        s.mountAt = stand;
+        s.wallWalk = true;
+        s.ordered = true;
+        s.target = null;
+        s.patrol = null;
+        return true;
+      }
+    }
+
+    if (!this.send(s, cx, cz)) return false;
+    s.mountAt = stand;
     s.garrison = null;
+    s.wallWalk = false;
     s.ordered = true;
     s.target = null;
     return true;
@@ -334,6 +375,7 @@ export class Army {
   dismount(s: Soldier, toX?: number, toZ?: number): void {
     s.garrison = null;
     s.mountAt = null;
+    s.wallWalk = false;
     if (toX !== undefined && toZ !== undefined) { s.x = toX; s.z = toZ; }
   }
 
@@ -342,6 +384,7 @@ export class Army {
     if (!s.mountAt) return;
     s.garrison = s.mountAt;
     s.mountAt = null;
+    s.wallWalk = false;
     s.x = s.garrison.sx;
     s.z = s.garrison.sz;
     s.path = [];
@@ -472,8 +515,10 @@ export class Army {
     }
 
     for (const s of this.soldiers) {
-      if (s.hp <= 0 || !s.moving || engaged.has(s.id) || s.garrison) continue;
-      const going = this.world.groundSpeed?.(s.x, s.z, !!s.def.siege) ?? 1;
+      if (s.hp <= 0 || !s.moving || engaged.has(s.id)) continue;
+      if (s.garrison && !s.wallWalk) continue;
+      const going = s.wallWalk ? 0.9
+        : (this.world.groundSpeed?.(s.x, s.z, !!s.def.siege) ?? 1);
       let budget = s.def.speed * going * dt;
       while (budget > 0) {
         const wp = s.path.length ? s.path[0] : { x: s.tx, z: s.tz };
@@ -489,6 +534,10 @@ export class Army {
         s.heading = Math.atan2(dz, dx);
         if (d <= budget) {
           s.x = wp.x; s.z = wp.z; budget -= d;
+          if (s.wallWalk && s.garrison) {
+            s.garrison = { ...s.garrison, x: Math.floor(s.x), z: Math.floor(s.z),
+                           sx: s.x, sz: s.z };
+          }
           if (s.path.length) s.path.shift();
           else {
             s.moving = false; s.ordered = false;
@@ -498,6 +547,10 @@ export class Army {
           }
         } else {
           s.x += (dx / d) * budget; s.z += (dz / d) * budget; budget = 0;
+          if (s.wallWalk && s.garrison) {
+            s.garrison = { ...s.garrison, x: Math.floor(s.x), z: Math.floor(s.z),
+                           sx: s.x, sz: s.z };
+          }
         }
       }
     }
