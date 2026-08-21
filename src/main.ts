@@ -26,11 +26,13 @@ import { SAVE_VERSION, takeBootIntent, readSlot, type SaveGame } from './game/sa
 import {
   BUILDINGS, STORE_SPRITES, SOLDIER_TYPES, buildingHp, canGarrison,
   GARRISON_HEIGHT, MARSH_SPEED_FOOT, MARSH_SPEED_SIEGE,
-  BURN_SECONDS, BURN_RADIUS, BURN_DPS, IGNITE_RADIUS, type Store,
+  MOAT_SPEED_FOOT, MOAT_SPEED_SIEGE, PIT_DPS, WELL_RADIUS, unitSprite,
+  BURN_SECONDS, BURN_RADIUS, BURN_DPS, IGNITE_RADIUS, PAINTED_STORES,
+  type PaintedStore,
 } from './game/defs';
 
-/** Both stores, for the loops that must treat them identically. */
-const STORE_KINDS: readonly Store[] = ['stockpile', 'granary'];
+/** Both painted stores, for the loops that must treat them identically. */
+const STORE_KINDS: readonly PaintedStore[] = PAINTED_STORES;
 
 const MAP_W = 200;
 const MAP_H = 200;
@@ -330,6 +332,9 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   function groundSpeed(x: number, z: number, siege: boolean): number {
     const tx = Math.floor(x), tz = Math.floor(z);
     if (tx < 0 || tz < 0 || tx >= MAP_W || tz >= MAP_H) return 1;
+    if (buildingNameAt(tx, tz) === 'moat') {
+      return siege ? MOAT_SPEED_SIEGE : MOAT_SPEED_FOOT;
+    }
     if (groundType[tz * MAP_W + tx] !== MARSH) return 1;
     return siege ? MARSH_SPEED_SIEGE : MARSH_SPEED_FOOT;
   }
@@ -495,7 +500,8 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       let best: PlacedBuilding | null = null;
       let bestD = Infinity;
       for (const b of state.buildings) {
-        if (b.def.storeFor !== kind) continue;
+        const match = kind === 'armoury' ? b.name === 'armoury' : b.def.storeFor === kind;
+        if (!match) continue;
         const d = (b.x - x) ** 2 + (b.z - z) ** 2;
         if (d < bestD) { bestD = d; best = b; }
       }
@@ -1281,6 +1287,22 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     for (let i = fires.length - 1; i >= 0; i--) {
       if (state.elapsed >= fires[i].until) fires.splice(i, 1);
     }
+    // Wells drown nearby fire. Pitch you light next to a well is a wasted
+    // ditch -- that is the trade: a town that can put fires out is a town
+    // that cannot use them as a wall.
+    const wells = state.buildings.filter(b => b.name === 'well');
+    if (wells.length) {
+      for (let i = fires.length - 1; i >= 0; i--) {
+        const f = fires[i];
+        const cx = f.x + 0.5, cz = f.z + 0.5;
+        if (wells.some(w => {
+          const [ww, wd] = w.def.footprint;
+          return Math.hypot(w.x + ww / 2 - cx, w.z + wd / 2 - cz) <= WELL_RADIUS;
+        })) {
+          fires.splice(i, 1);
+        }
+      }
+    }
     if (!fires.length) return;
 
     // Burn each man ONCE per tick, however many fires he is standing in.
@@ -1298,6 +1320,21 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       }
     }
     for (const u of army.soldiers) if (burning.has(u.id)) u.hp -= BURN_DPS * dt;
+  }
+
+  /**
+   * Spikes under a walkable tile. Only the other side takes the hit -- your
+   * own column walking over a pit you laid is a placement mistake the original
+   * also refused to punish, and matching that keeps the tool usable.
+   */
+  function updatePits(dt: number): void {
+    const pits = state.buildings.filter(b => b.name === 'killing_pit');
+    if (!pits.length) return;
+    for (const u of army.soldiers) {
+      if (u.hp <= 0 || u.side === PLAYER) continue;
+      const tx = Math.floor(u.x), tz = Math.floor(u.z);
+      if (pits.some(p => p.x === tx && p.z === tz)) u.hp -= PIT_DPS * dt;
+    }
   }
 
   /** Distance from a point to the nearest edge of a footprint. */
@@ -1502,14 +1539,15 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
              b.x, b.z, 1, 1);
         continue;
       }
-      push(b.name, b.x, b.z, w, d);
+      push(b.def.sprite ?? b.name, b.x, b.z, w, d);
     }
 
     // Each rival's castle, under his own colour.
     for (const f of factions) {
       for (const b of f.buildings) {
-        const [w, d] = BUILDINGS[b.name].footprint;
-        push(b.name, b.x, b.z, w, d, f.stoneTint);
+        const def = BUILDINGS[b.name];
+        const [w, d] = def.footprint;
+        push(def.sprite ?? b.name, b.x, b.z, w, d, f.stoneTint);
       }
     }
     items.sort((a, b) => a.depth - b.depth);
@@ -1747,26 +1785,30 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   }
 
   /**
-   * Recruit one soldier at the barracks.
+   * Recruit one soldier at the barracks, mercenary post or siege camp.
    *
    * The peasant comes out of the idle pool but stays in `population`: he is
-   * still a mouth to feed and still needs a bed. That is the whole cost model
-   * now that there is no weapons chain -- gold, goods, and a body that no
-   * longer works for you.
+   * still a mouth to feed and still needs a bed. European troops also spend a
+   * weapon from the armoury; mercenaries skip that and cost gold instead.
    */
   function recruit(type: string): string {
     const def = SOLDIER_TYPES[type];
     if (!def) return 'Unknown soldier';
     const from = state.buildings.find(b => b.name === def.from);
-    if (!from) return def.from === 'siege_camp'
-      ? 'You need a siege camp' : 'You need a barracks';
-    const barracks = from;
+    if (!from) {
+      return def.from === 'siege_camp' ? 'You need a siege camp'
+        : def.from === 'mercenary_post' ? 'You need a mercenary post'
+        : 'You need a barracks';
+    }
+    const hall = from;
     if (state.idle < 1) return 'No idle peasant to take up arms';
     if (state.gold < def.gold) return 'Not enough gold';
     if (!state.canAfford(def.cost)) {
       const missing = Object.entries(def.cost)
         .filter(([r, n]) => state.stock[r as never] < (n ?? 0)).map(([r]) => r);
-      return `Not enough ${missing.join(' and ')}`;
+      return def.from === 'barracks'
+        ? `Need ${missing.join(' and ')} in the armoury`
+        : `Not enough ${missing.join(' and ')}`;
     }
     state.gold -= def.gold;
     state.spend(def.cost);
@@ -1774,7 +1816,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     // Spread recruits round the muster point. Spawning them all on the exact
     // same tile stacks them into one sprite and the player cannot click any of
     // them apart.
-    const spot = workerWorld.approach(barracks, barracks.x + 1, barracks.z + 3);
+    const spot = workerWorld.approach(hall, hall.x + 1, hall.z + 3);
     const n = army.soldiers.length;
     const ring = 0.55 + 0.32 * Math.floor(n / 8);
     const ang = (n % 8) / 8 * Math.PI * 2;
@@ -1914,6 +1956,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     army.update(dt);
     updateRaids(dt);
     updateFires(dt);
+    updatePits(dt);
 
     // Store sprites are part of the static list, so a pile changing level has to
     // invalidate it. sync() returns true only when what is DRAWN moved, not on
@@ -1970,13 +2013,14 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       addFigure(w.x, w.z, w.heading, workers.clipFor(w), w.phase);
     }
     for (const sd of army.soldiers) {
+      const body = unitSprite(sd.type);
       const act = sd.swing > 0 ? 'attack' : sd.moving ? 'walk' : 'idle';
-      const clip = `${sd.type}_${act}`;
+      const clip = `${body}_${act}`;
       const dir = (unitDirectionIndex(sd.heading, rot) + DIRECTION_OFFSET) & 7;
       const n = clipFrames(clip);
       const f = Math.floor(sd.phase * WALK_FPS) % n;
       const key = atlas.frames[`${clip}_${dir}_${f}`] ? `${clip}_${dir}_${f}`
-                : atlas.frames[`${sd.type}_idle_${dir}_0`] ? `${sd.type}_idle_${dir}_0`
+                : atlas.frames[`${body}_idle_${dir}_0`] ? `${body}_idle_${dir}_0`
                 : `idle_${dir}_0`;
       if (!atlas.frames[key]) continue;
       // A posted man stands on the walkway, not in the masonry. The extra bias
@@ -2042,11 +2086,12 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     if (placement.selected && placement.hover) {
       // Neither store has a building sprite of its own any more -- they are
       // squares, so the ghost is the empty square.
-      const store = BUILDINGS[placement.selected].storeFor;
-      const ghostName = store ? STORE_SPRITES[store].empty : placement.selected;
+      const def = BUILDINGS[placement.selected];
+      const store = def.storeFor;
+      const ghostName = store ? STORE_SPRITES[store].empty : (def.sprite ?? placement.selected);
       const frame = atlas.frames[`${ghostName}_${rot}`];
       if (frame) {
-        const [w, d] = BUILDINGS[placement.selected].footprint;
+        const [w, d] = def.footprint;
         const { x, z } = placement.hover;
         const [gx, gz] = spriteAnchor(x, z, d);
         ghostBatch.add(frame, atlas.size, atlasPpu,
@@ -2081,6 +2126,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       army.update(dt);
     updateRaids(dt);
     updateFires(dt);
+    updatePits(dt);
       sync += dt;
       if (sync > 1) {
         sync = 0; state.assignWorkers(); workers.sync(); rescueStuckWorkers();
@@ -2119,6 +2165,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       buildings: state.buildings.map(b => ({
         n: b.name, x: b.x, z: b.z, staff: b.staff, hp: b.hp,
         held: { ...b.held } as Record<string, number>,
+        ...(b.def.recipes?.length ? { r: b.recipe } : {}),
       })),
       factions: factions.map(f => ({
         id: f.id,
@@ -2186,6 +2233,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       b.staff = sb.staff;
       b.hp = sb.hp;
       b.held = { ...sb.held } as typeof b.held;
+      if (sb.r !== undefined) b.recipe = sb.r;
       markArea(sb.x, sb.z, w, d);
       if (!def.walkable) markSolid(sb.x, sb.z, w, d);
     }

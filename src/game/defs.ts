@@ -8,25 +8,56 @@
 export const RAW_RESOURCES =
   ['wood', 'stone', 'iron', 'pitch', 'wheat', 'flour', 'hops', 'ale', 'pigs'] as const;
 export const FOOD_RESOURCES = ['bread', 'cheese', 'apples', 'meat'] as const;
+/**
+ * Finished arms. They live in the armoury, not on the yard -- a swordsman
+ * is recruited from a spear and a hauberk that someone actually made, not
+ * from a pile of iron next to the wood.
+ */
+export const WEAPON_RESOURCES =
+  ['bows', 'crossbows', 'spears', 'pikes', 'maces', 'swords', 'leather', 'armour'] as const;
 
 export type RawResource = typeof RAW_RESOURCES[number];
 export type FoodResource = typeof FOOD_RESOURCES[number];
-export type Resource = RawResource | FoodResource;
+export type WeaponResource = typeof WEAPON_RESOURCES[number];
+export type Resource = RawResource | FoodResource | WeaponResource;
 
-export const ALL_RESOURCES: Resource[] = [...RAW_RESOURCES, ...FOOD_RESOURCES];
+export const ALL_RESOURCES: Resource[] = [
+  ...RAW_RESOURCES, ...FOOD_RESOURCES, ...WEAPON_RESOURCES,
+];
 
 export function isFood(r: Resource): r is FoodResource {
   return (FOOD_RESOURCES as readonly string[]).includes(r);
+}
+
+export function isWeapon(r: Resource): r is WeaponResource {
+  return (WEAPON_RESOURCES as readonly string[]).includes(r);
 }
 
 export const RESOURCE_LABELS: Record<Resource, string> = {
   wood: 'Wood', stone: 'Stone', iron: 'Iron', pitch: 'Pitch',
   wheat: 'Wheat', flour: 'Flour', hops: 'Hops', ale: 'Ale', pigs: 'Pigs',
   bread: 'Bread', cheese: 'Cheese', apples: 'Apples', meat: 'Meat',
+  bows: 'Bows', crossbows: 'Crossbows', spears: 'Spears', pikes: 'Pikes',
+  maces: 'Maces', swords: 'Swords', leather: 'Leather', armour: 'Armour',
 };
 
 /** Where a produced good is delivered. */
-export type Store = 'stockpile' | 'granary';
+export type Store = 'stockpile' | 'granary' | 'armoury';
+
+/** Painted yard/bay stores. The armoury is a single building, not squares. */
+export const PAINTED_STORES = ['stockpile', 'granary'] as const;
+export type PaintedStore = typeof PAINTED_STORES[number];
+
+/** Which store a good walks to. */
+export function storeOf(r: Resource): Store {
+  if (isFood(r)) return 'granary';
+  if (isWeapon(r)) return 'armoury';
+  return 'stockpile';
+}
+
+export function storeLabel(kind: Store): string {
+  return kind === 'granary' ? 'granary' : kind === 'armoury' ? 'armoury' : 'stockpile';
+}
 
 export type Category = 'castle' | 'industry' | 'farm' | 'food' | 'town';
 
@@ -51,6 +82,12 @@ export interface Production {
   to: Store;
 }
 
+/** One thing a workshop can be set to make. Fletcher: bows or crossbows. */
+export interface WorkshopRecipe {
+  label: string;
+  production: Production;
+}
+
 export interface BuildingDef {
   name: string;
   label: string;
@@ -61,6 +98,25 @@ export interface BuildingDef {
   workers: number;
   terrain: TerrainNeed;
   produces?: Production;
+  /**
+   * Alternate products the player picks between.
+   *
+   * Stronghold's fletcher is one building that makes bows OR crossbows, not
+   * two buildings. `produces` is the default when this is unset.
+   */
+  recipes?: WorkshopRecipe[];
+  /**
+   * Which sprite to draw. Defaults to `name`.
+   *
+   * Lets a building ship before its own Blender pass: the mill standing in
+   * for the armoury is wrong-but-visible, which is better than a hole in
+   * the map. Swap the alias out the day the real sprite lands.
+   */
+  sprite?: string;
+  /** People this chapel/church/cathedral can bless. */
+  religion?: number;
+  /** Which way this building pulls the fear factor. */
+  fear?: 'good' | 'bad';
   /** Peasants this building houses. */
   housing?: number;
   /**
@@ -71,7 +127,7 @@ export interface BuildingDef {
    */
   hp?: number;
   /** Marks storage buildings; production is delivered to the nearest one. */
-  storeFor?: Store;
+  storeFor?: PaintedStore;
   /** Needs an ox tether nearby to move its output. */
   needsHauler?: boolean;
   /**
@@ -158,12 +214,50 @@ export const BUILDINGS: Record<string, BuildingDef> = {
   barracks: {
     name: 'barracks', label: 'Barracks', category: 'castle',
     footprint: [3, 3], cost: { wood: 30, stone: 20 }, workers: 0, terrain: 'any',
-    description: 'Recruit soldiers here for gold.',
+    description: 'Recruit European troops here. They take a weapon from the armoury.',
+  },
+  mercenary_post: {
+    name: 'mercenary_post', label: 'Mercenary Post', category: 'castle',
+    footprint: [3, 3], cost: { wood: 20, stone: 10 }, workers: 0, terrain: 'any',
+    sprite: 'barracks',
+    description: 'Hire Arabian troops for gold. They bring their own arms.',
+  },
+  armoury: {
+    name: 'armoury', label: 'Armoury', category: 'castle',
+    footprint: [3, 3], cost: { wood: 10, stone: 10 }, workers: 0, terrain: 'any',
+    sprite: 'mill',
+    description: 'Stores finished weapons. Workshops deliver here; the barracks draws from it.',
   },
   tower: {
     name: 'tower', label: 'Tower', category: 'castle',
     footprint: [2, 2], cost: { stone: 20 }, workers: 0, terrain: 'any', hp: 420,
     description: 'Stands above the curtain wall.',
+  },
+  lookout_tower: {
+    name: 'lookout_tower', label: 'Lookout Tower', category: 'castle',
+    footprint: [2, 2], cost: { stone: 10 }, workers: 0, terrain: 'any', hp: 220,
+    sprite: 'tower',
+    description: 'A smaller tower. Cheap height for a couple of archers.',
+  },
+  stairs: {
+    name: 'stairs', label: 'Stairs', category: 'castle',
+    footprint: [1, 1], cost: { stone: 2 }, workers: 0, terrain: 'any', hp: 90,
+    sprite: 'wall',
+    description: 'Climb onto the wall-walk. Cheaper than a wall, and you can man it.',
+  },
+  moat: {
+    name: 'moat', label: 'Moat', category: 'castle',
+    footprint: [1, 1], cost: {}, workers: 0, terrain: 'any',
+    walkable: true, paintable: true, hp: 30,
+    sprite: 'pitch_ditch',
+    description: 'A flooded ditch. Footmen wade; siege engines almost stop.',
+  },
+  killing_pit: {
+    name: 'killing_pit', label: 'Killing Pit', category: 'castle',
+    footprint: [1, 1], cost: { wood: 6 }, workers: 0, terrain: 'any',
+    walkable: true, paintable: true, hp: 20,
+    sprite: 'pitch_ditch',
+    description: 'A hidden spike pit. Enemies walking over it are cut to pieces.',
   },
   hovel: {
     name: 'hovel', label: 'Hovel', category: 'town',
@@ -175,6 +269,60 @@ export const BUILDINGS: Record<string, BuildingDef> = {
     name: 'market', label: 'Market', category: 'town',
     footprint: [3, 3], cost: { wood: 10 }, workers: 0, terrain: 'any',
     description: 'Buy and sell goods for gold.',
+  },
+  chapel: {
+    name: 'chapel', label: 'Chapel', category: 'town',
+    footprint: [2, 2], cost: { wood: 10, stone: 5 }, workers: 0, terrain: 'any',
+    sprite: 'hovel', religion: 12,
+    description: 'A small place of worship. Blesses a dozen people.',
+  },
+  church: {
+    name: 'church', label: 'Church', category: 'town',
+    footprint: [3, 3], cost: { wood: 20, stone: 20 }, workers: 0, terrain: 'any',
+    sprite: 'mill', religion: 30,
+    description: 'Blesses a parish. Build more as the town grows.',
+  },
+  cathedral: {
+    name: 'cathedral', label: 'Cathedral', category: 'town',
+    footprint: [3, 3], cost: { wood: 40, stone: 50 }, workers: 0, terrain: 'any',
+    sprite: 'keep', religion: 60,
+    description: 'The great church. One of these covers a large town.',
+  },
+  well: {
+    name: 'well', label: 'Well', category: 'town',
+    footprint: [2, 2], cost: { wood: 8 }, workers: 0, terrain: 'any',
+    sprite: 'ox_tether',
+    description: 'Puts out fires nearby. Pitch you light will not burn next to one.',
+  },
+  apothecary: {
+    name: 'apothecary', label: 'Apothecary', category: 'town',
+    footprint: [2, 2], cost: { wood: 20 }, workers: 0, terrain: 'any',
+    sprite: 'bakery',
+    description: 'Keeps disease off an overcrowded town.',
+  },
+  garden: {
+    name: 'garden', label: 'Garden', category: 'town',
+    footprint: [3, 3], cost: { wood: 5 }, workers: 0, terrain: 'any',
+    sprite: 'apple_orchard', fear: 'good',
+    description: 'A pleasant garden. Kindness raises popularity; workers ease off.',
+  },
+  statue: {
+    name: 'statue', label: 'Statue', category: 'town',
+    footprint: [2, 2], cost: { stone: 10 }, workers: 0, terrain: 'any',
+    sprite: 'tower', fear: 'good',
+    description: 'A statue in the square. The town is proud of it.',
+  },
+  gallows: {
+    name: 'gallows', label: 'Gallows', category: 'town',
+    footprint: [2, 2], cost: { wood: 8 }, workers: 0, terrain: 'any',
+    sprite: 'ox_tether', fear: 'bad',
+    description: 'A gallows. Cruelty makes people work faster and like you less.',
+  },
+  stocks: {
+    name: 'stocks', label: 'Stocks', category: 'town',
+    footprint: [2, 2], cost: { wood: 6 }, workers: 0, terrain: 'any',
+    sprite: 'ox_tether', fear: 'bad',
+    description: 'Public punishment. Cheaper cruelty than a gallows.',
   },
 
   woodcutter: {
@@ -210,6 +358,64 @@ export const BUILDINGS: Record<string, BuildingDef> = {
     produces: { output: 'pitch', amount: 1, seconds: 16, to: 'stockpile' },
     description: 'Draws tar from a pitch marsh. Only stands on boggy ground.',
     workClip: 'dig',
+  },
+  fletcher: {
+    name: 'fletcher', label: "Fletcher's Workshop", category: 'industry',
+    footprint: [2, 2], cost: { wood: 20 }, workers: 1, terrain: 'any',
+    sprite: 'woodcutter', workClip: 'chop',
+    recipes: [
+      { label: 'Bows', production: {
+        output: 'bows', amount: 1, seconds: 12, inputs: { wood: 2 }, to: 'armoury',
+      } },
+      { label: 'Crossbows', production: {
+        output: 'crossbows', amount: 1, seconds: 16, inputs: { wood: 2, iron: 1 }, to: 'armoury',
+      } },
+    ],
+    description: 'Cuts bows or crossbows from wood. Switch the product in Workshops.',
+  },
+  poleturner: {
+    name: 'poleturner', label: "Poleturner's Workshop", category: 'industry',
+    footprint: [2, 2], cost: { wood: 20 }, workers: 1, terrain: 'any',
+    sprite: 'woodcutter', workClip: 'chop',
+    recipes: [
+      { label: 'Spears', production: {
+        output: 'spears', amount: 1, seconds: 12, inputs: { wood: 2 }, to: 'armoury',
+      } },
+      { label: 'Pikes', production: {
+        output: 'pikes', amount: 1, seconds: 16, inputs: { wood: 2, iron: 1 }, to: 'armoury',
+      } },
+    ],
+    description: 'Turns spears or pikes. Switch the product in Workshops.',
+  },
+  blacksmith: {
+    name: 'blacksmith', label: 'Blacksmith', category: 'industry',
+    footprint: [2, 2], cost: { wood: 20, iron: 5 }, workers: 1, terrain: 'any',
+    sprite: 'bakery', workClip: 'mine',
+    recipes: [
+      { label: 'Maces', production: {
+        output: 'maces', amount: 1, seconds: 14, inputs: { iron: 1 }, to: 'armoury',
+      } },
+      { label: 'Swords', production: {
+        output: 'swords', amount: 1, seconds: 16, inputs: { iron: 1 }, to: 'armoury',
+      } },
+    ],
+    description: 'Forges maces or swords from iron. Switch the product in Workshops.',
+  },
+  tanner: {
+    name: 'tanner', label: "Tanner's Workshop", category: 'industry',
+    footprint: [2, 2], cost: { wood: 15 }, workers: 1, terrain: 'any',
+    sprite: 'slaughterhouse', workClip: 'dig',
+    produces: { output: 'leather', amount: 1, seconds: 14, to: 'armoury' },
+    description: 'Cures leather armour from hides.',
+  },
+  armourer: {
+    name: 'armourer', label: "Armourer's Workshop", category: 'industry',
+    footprint: [2, 2], cost: { wood: 20, stone: 10 }, workers: 1, terrain: 'any',
+    sprite: 'mill', workClip: 'mine',
+    produces: {
+      output: 'armour', amount: 1, seconds: 18, inputs: { iron: 1 }, to: 'armoury',
+    },
+    description: 'Beats iron into metal armour.',
   },
 
   wheat_farm: {
@@ -306,15 +512,39 @@ export const BUILDINGS: Record<string, BuildingDef> = {
 
 /** Buildings offered in the build menu, in the order they appear. */
 export const BUILD_MENU: { category: Category; label: string; items: string[] }[] = [
-  { category: 'castle', label: 'Castle', items: ['wall', 'gatehouse', 'tower', 'pitch_ditch', 'barracks', 'siege_camp'] },
-  { category: 'castle', label: 'Stores', items: ['stockpile', 'granary'] },
-  { category: 'town', label: 'Town', items: ['hovel', 'market'] },
-  { category: 'industry', label: 'Industry', items: ['woodcutter', 'quarry', 'ox_tether', 'iron_mine', 'pitch_rig'] },
+  { category: 'castle', label: 'Castle',
+    items: ['wall', 'stairs', 'gatehouse', 'tower', 'lookout_tower',
+            'moat', 'pitch_ditch', 'killing_pit',
+            'barracks', 'mercenary_post', 'siege_camp'] },
+  { category: 'castle', label: 'Stores', items: ['stockpile', 'granary', 'armoury'] },
+  { category: 'town', label: 'Town',
+    items: ['hovel', 'market', 'chapel', 'church', 'cathedral',
+            'well', 'apothecary', 'garden', 'statue', 'gallows', 'stocks'] },
+  { category: 'industry', label: 'Industry',
+    items: ['woodcutter', 'quarry', 'ox_tether', 'iron_mine', 'pitch_rig',
+            'fletcher', 'poleturner', 'blacksmith', 'tanner', 'armourer'] },
   { category: 'farm', label: 'Farms',
     items: ['wheat_farm', 'apple_orchard', 'dairy_farm', 'pig_farm', 'hunter', 'hops_farm'] },
   { category: 'food', label: 'Food & Ale',
     items: ['mill', 'bakery', 'slaughterhouse', 'brewery', 'inn'] },
 ];
+
+/**
+ * What a workshop is currently making.
+ *
+ * Recipes win over `produces` so a fletcher set to crossbows is not also a
+ * bowyer. Buildings without recipes fall through to the single product.
+ */
+export function currentProduction(
+  b: { def: BuildingDef; recipe?: number },
+): Production | undefined {
+  const rec = b.def.recipes;
+  if (rec && rec.length > 0) {
+    const i = ((b.recipe ?? 0) % rec.length + rec.length) % rec.length;
+    return rec[i].production;
+  }
+  return b.def.produces;
+}
 
 /**
  * A standing order per good. Buy and sell are INDEPENDENT, as in Stronghold:
@@ -355,10 +585,18 @@ export const STOCKPILE_LEVELS = 3;
  * The two stores must not look alike -- the stockpile is a flat deck you pile
  * goods on, the granary a kerbed bay you look into.
  */
-export const STORE_SPRITES: Record<Store, { empty: string; prefix: string }> = {
+export const STORE_SPRITES: Record<PaintedStore, { empty: string; prefix: string }> = {
   stockpile: { empty: 'stockpile_deck', prefix: 'pile' },
   granary: { empty: 'granary_bin', prefix: 'bin' },
 };
+
+/**
+ * Weapons one armoury building will take, all types together.
+ *
+ * Eighty is a real army -- fifty spearmen and a score of swords -- and a
+ * second armoury is the tell that you are going to war rather than garrisoning.
+ */
+export const ARMOURY_CAPACITY = 80;
 
 /** The two levels must not meet, or the orders churn and bleed the spread. */
 export const TRADE_MIN_BAND = 5;
@@ -430,19 +668,25 @@ export const ALE_POPULARITY_MAX = 10;
  */
 export const FOOD_VARIETY_BONUS = [0, 0, 4, 8, 12];
 
+/** People one chapel-equivalent of blessing covers. */
+export const RELIGION_POPULARITY_MAX = 10;
+
 /**
- * What you can buy at the barracks.
+ * Popularity per point of fear score (bad buildings minus good).
  *
- * No weapons chain. Stronghold routes iron through a blacksmith and an armoury
- * before you get a swordsman; here you simply buy the man. The trade-off is
- * kept elsewhere and is still real: every recruit costs GOLD, costs a peasant
- * out of the idle pool, and goes on eating and occupying housing while
- * producing nothing. An army you cannot feed is still a mistake.
- *
- * Armoured troops cost iron directly. Without that, nothing in the game
- * consumes iron or pitch at all -- they are mined and then only ever sold --
- * and the iron mine has no reason to exist beyond trade.
+ * Cruel is negative happiness and faster labour; kind is the reverse. The
+ * magnitude is modest on purpose: fear is a flavour, not a substitute for food.
  */
+export const FEAR_POPULARITY = 2;
+/** Labour speed: 0.80 at full kindness, 1.20 at full cruelty. */
+export const FEAR_LABOUR_PER_POINT = 0.04;
+export const FEAR_SCORE_MAX = 5;
+
+/** Tiles a well will drown a fire in. */
+export const WELL_RADIUS = 4.5;
+/** Damage a killing pit deals per second to enemies standing on it. */
+export const PIT_DPS = 10;
+
 /**
  * How much punishment a building takes.
  *
@@ -458,7 +702,9 @@ export const FOOD_VARIETY_BONUS = [0, 0, 4, 8, 12];
  */
 export const GARRISON_HEIGHT: Record<string, number> = {
   wall: 0.92,
+  stairs: 0.92,
   tower: 1.65,
+  lookout_tower: 1.65,
   gatehouse: 1.41,
 };
 
@@ -500,6 +746,9 @@ export const IGNITE_RADIUS = 1.3;
 
 export const MARSH_SPEED_FOOT = 0.48;
 export const MARSH_SPEED_SIEGE = 0.26;
+/** Wading a moat. Siege engines barely move -- that is the point of digging one. */
+export const MOAT_SPEED_FOOT = 0.38;
+export const MOAT_SPEED_SIEGE = 0.10;
 
 export function buildingHp(def: BuildingDef): number {
   if (def.hp !== undefined) return def.hp;
@@ -531,25 +780,106 @@ export interface SoldierType {
    */
   siege?: boolean;
   /** Which building must exist to buy this. */
-  from: 'barracks' | 'siege_camp';
+  from: 'barracks' | 'siege_camp' | 'mercenary_post';
   description: string;
+}
+
+/**
+ * Which unit sprites a soldier type borrows.
+ *
+ * New troops ship on the existing bodies until their own kit is rendered:
+ * a maceman that looks like a swordsman is still a maceman in the sim.
+ */
+export const UNIT_SPRITE: Record<string, string> = {
+  maceman: 'swordsman',
+  pikeman: 'spearman',
+  crossbowman: 'archer',
+  knight: 'swordsman',
+  slave: 'spearman',
+  slinger: 'archer',
+  assassin: 'swordsman',
+  arabian_swordsman: 'swordsman',
+  horse_archer: 'archer',
+  fire_thrower: 'archer',
+  trebuchet: 'catapult',
+  fire_ballista: 'catapult',
+};
+
+export function unitSprite(type: string): string {
+  return UNIT_SPRITE[type] ?? type;
 }
 
 export const SOLDIER_TYPES: Record<string, SoldierType> = {
   spearman: {
-    name: 'spearman', from: 'barracks', label: 'Spearman', gold: 20, cost: {},
+    name: 'spearman', from: 'barracks', label: 'Spearman', gold: 8, cost: { spears: 1 },
     hp: 40, speed: 1.5, damage: 6, range: 0.9, cooldown: 1.2,
-    description: 'Cheap and quick. Numbers, not quality.',
+    description: 'Cheap and quick. Needs a spear from the armoury.',
   },
   archer: {
-    name: 'archer', from: 'barracks', label: 'Archer', gold: 40, cost: { wood: 2 },
+    name: 'archer', from: 'barracks', label: 'Archer', gold: 12, cost: { bows: 1 },
     hp: 26, speed: 1.6, damage: 5, range: 6.5, cooldown: 1.6,
-    description: 'Shoots at range. Helpless once reached.',
+    description: 'Shoots at range. Needs a bow.',
+  },
+  maceman: {
+    name: 'maceman', from: 'barracks', label: 'Maceman', gold: 20,
+    cost: { maces: 1, leather: 1 },
+    hp: 55, speed: 1.55, damage: 9, range: 0.9, cooldown: 1.15,
+    description: 'Fast and brutal. Mace and leather from the armoury.',
+  },
+  crossbowman: {
+    name: 'crossbowman', from: 'barracks', label: 'Crossbowman', gold: 20,
+    cost: { crossbows: 1, leather: 1 },
+    hp: 34, speed: 1.35, damage: 8, range: 7.0, cooldown: 2.2,
+    description: 'Slow, punching shots. Crossbow and leather.',
+  },
+  pikeman: {
+    name: 'pikeman', from: 'barracks', label: 'Pikeman', gold: 20,
+    cost: { pikes: 1, armour: 1 },
+    hp: 80, speed: 1.05, damage: 10, range: 1.15, cooldown: 1.5,
+    description: 'Armoured reach. Holds a gate against cavalry.',
   },
   swordsman: {
-    name: 'swordsman', from: 'barracks', label: 'Swordsman', gold: 80, cost: { iron: 4 },
+    name: 'swordsman', from: 'barracks', label: 'Swordsman', gold: 40,
+    cost: { swords: 1, armour: 1 },
     hp: 95, speed: 1.15, damage: 13, range: 0.9, cooldown: 1.5,
-    description: 'Armoured and slow. Holds a gatehouse.',
+    description: 'Armoured and slow. Sword and metal armour.',
+  },
+  knight: {
+    name: 'knight', from: 'barracks', label: 'Knight', gold: 100,
+    cost: { swords: 1, armour: 1 },
+    hp: 110, speed: 2.05, damage: 14, range: 0.95, cooldown: 1.35,
+    description: 'Mounted. Expensive, fast, and hard to stop.',
+  },
+  slave: {
+    name: 'slave', from: 'mercenary_post', label: 'Slave', gold: 5, cost: {},
+    hp: 18, speed: 1.85, damage: 4, range: 0.9, cooldown: 1.0,
+    description: 'Cheap fodder. Gold only — no weapon from your stores.',
+  },
+  slinger: {
+    name: 'slinger', from: 'mercenary_post', label: 'Slinger', gold: 12, cost: {},
+    hp: 22, speed: 1.65, damage: 4, range: 5.0, cooldown: 1.4,
+    description: 'A poor man\'s archer. Gold only.',
+  },
+  assassin: {
+    name: 'assassin', from: 'mercenary_post', label: 'Assassin', gold: 60, cost: {},
+    hp: 48, speed: 2.0, damage: 16, range: 0.9, cooldown: 1.1,
+    description: 'Fast and lethal in a duel. Gold only.',
+  },
+  arabian_swordsman: {
+    name: 'arabian_swordsman', from: 'mercenary_post', label: 'Arabian Swordsman',
+    gold: 80, cost: {},
+    hp: 88, speed: 1.3, damage: 12, range: 0.9, cooldown: 1.4,
+    description: 'Heavy infantry hired outright. No drain on the armoury.',
+  },
+  horse_archer: {
+    name: 'horse_archer', from: 'mercenary_post', label: 'Horse Archer', gold: 80, cost: {},
+    hp: 40, speed: 2.15, damage: 6, range: 6.2, cooldown: 1.5,
+    description: 'Ranged and mounted. Kites melee to death.',
+  },
+  fire_thrower: {
+    name: 'fire_thrower', from: 'mercenary_post', label: 'Fire Thrower', gold: 50, cost: {},
+    hp: 30, speed: 1.35, damage: 14, range: 3.2, cooldown: 1.8,
+    description: 'Hurls pots of pitch. Short range, ugly wounds.',
   },
 };
 
@@ -573,9 +903,24 @@ export const SIEGE_TYPES: Record<string, SoldierType> = {
     hp: 85, speed: 0.45, damage: 30, range: 7.5, cooldown: 3.4, siege: true,
     description: 'Breaks stone from well out of reach. Fragile — keep men round it.',
   },
+  trebuchet: {
+    name: 'trebuchet', from: 'siege_camp', label: 'Trebuchet', gold: 280,
+    cost: { wood: 40, iron: 15 },
+    hp: 95, speed: 0.32, damage: 48, range: 10.5, cooldown: 4.8, siege: true,
+    description: 'The long arm. Breaks a keep from well outside archer shot.',
+  },
+  fire_ballista: {
+    name: 'fire_ballista', from: 'siege_camp', label: 'Fire Ballista', gold: 180,
+    cost: { wood: 25, iron: 8 },
+    hp: 70, speed: 0.50, damage: 16, range: 8.0, cooldown: 2.6,
+    description: 'A bolt-thrower. Shoots men, not walls.',
+  },
 };
 
 Object.assign(SOLDIER_TYPES, SIEGE_TYPES);
 
-export const SOLDIER_ORDER =
-  ['spearman', 'archer', 'swordsman', 'ram', 'catapult'] as const;
+export const SOLDIER_ORDER = [
+  'spearman', 'archer', 'maceman', 'crossbowman', 'pikeman', 'swordsman', 'knight',
+  'slave', 'slinger', 'assassin', 'arabian_swordsman', 'horse_archer', 'fire_thrower',
+  'ram', 'catapult', 'trebuchet', 'fire_ballista',
+] as const;

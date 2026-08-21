@@ -1,8 +1,8 @@
 import {
   BUILDINGS, BUILD_MENU, PRICES, RATIONS, RATION_LEVELS, TAX_LEVELS,
-  RESOURCE_LABELS, ALL_RESOURCES, FOOD_RESOURCES,
-  SOLDIER_TYPES, SOLDIER_ORDER,
-  type RationLevel, type Resource,
+  RESOURCE_LABELS, ALL_RESOURCES, FOOD_RESOURCES, WEAPON_RESOURCES,
+  SOLDIER_TYPES, SOLDIER_ORDER, currentProduction,
+  type RationLevel, type Resource, type SoldierType,
 } from '../game/defs';
 import type { GameState } from '../game/state';
 import type { Placement } from '../game/placement';
@@ -12,6 +12,7 @@ const VIEWS = [
   ['food', 'Food & Ale'],
   ['popularity', 'Popularity'],
   ['production', 'Production'],
+  ['workshops', 'Workshops'],
   ['barracks', 'Barracks'],
   ['market', 'Market'],
 ] as const;
@@ -221,7 +222,14 @@ const CSS = `
 #view-barracks .tog.poor { opacity: .40; }
 #view-barracks .row { display: flex; justify-content: space-between;
   margin-top: 8px; font-size: 11px; }
-#view-barracks .warn { font-size: 11px; color: var(--warn); margin-bottom: 6px; }
+#view-workshops .r { display: grid;
+  grid-template-columns: 1fr auto; gap: 8px; align-items: center;
+  padding: 4px 0; border-bottom: 1px solid rgba(196,162,96,.12); }
+#view-workshops .r > .nm { font-size: 11px; }
+#view-workshops .r > .c { font-size: 10px; opacity: .72; }
+#view-workshops .tog { padding: 3px 8px; font-size: 10px; }
+#view-workshops .hint { font-size: 10px; opacity: .5; margin-top: 6px; line-height: 1.45; }
+
 #rightpanel .pf { display: flex; justify-content: space-between; line-height: 1.6;
   font-size: 11px; }
 #rightpanel .pf span { opacity: .82; }
@@ -499,7 +507,8 @@ export class Hud {
     for (const el of Array.from(this.buildPanel.querySelectorAll('canvas'))) {
       const cv = el as HTMLCanvasElement;
       const name = cv.dataset.name!;
-      const f = atlas.frames[`${Hud.ICON_ALIAS[name] ?? name}_0`];
+      const sprite = BUILDINGS[name]?.sprite ?? Hud.ICON_ALIAS[name] ?? name;
+      const f = atlas.frames[`${sprite}_0`];
       if (!f) { cv.style.display = 'none'; continue; }
       const W = cv.clientWidth || 46, H = cv.clientHeight || 34;
       cv.width = Math.round(W * dpr);
@@ -559,57 +568,66 @@ export class Hud {
   }
 
   /**
-   * Recruitment. Buy soldiers outright -- there is no weapons chain.
+   * Recruitment. European troops take a weapon from the armoury; mercenaries
+   * cost gold only; siege engines are built at the camp.
    *
    * Built once with live handlers, like the market, rather than re-rendered
    * from scratch each frame: a button rebuilt under the cursor eats the click.
    */
   private buildBarracks(): void {
     const panel = this.views['barracks'];
-    this.el('h4', panel).textContent = 'Barracks';
-    const warn = this.el('div', panel, 'warn');
-    warn.dataset.role = 'nobarracks';
-    warn.textContent = 'Build a barracks to recruit.';
+    const sections: { from: SoldierType['from']; title: string; warn: string; role: string }[] = [
+      { from: 'barracks', title: 'Barracks',
+        warn: 'Build a barracks to recruit. Troops take a weapon from the armoury.',
+        role: 'nobarracks' },
+      { from: 'mercenary_post', title: 'Mercenaries',
+        warn: 'Build a mercenary post to hire Arabian troops.',
+        role: 'nomercs' },
+      { from: 'siege_camp', title: 'Siege',
+        warn: 'Build a siege camp to make engines.',
+        role: 'nosiege' },
+    ];
 
-    let siegeHeaderDone = false;
-    for (const name of SOLDIER_ORDER) {
-      const t = SOLDIER_TYPES[name];
-      if (t.siege && !siegeHeaderDone) {
-        siegeHeaderDone = true;
-        this.el('h4', panel).textContent = 'Siege';
-        const w2 = this.el('div', panel, 'warn');
-        w2.dataset.role = 'nosiege';
-        w2.textContent = 'Build a siege camp to make engines.';
+    for (const sec of sections) {
+      this.el('h4', panel).textContent = sec.title;
+      const warn = this.el('div', panel, 'warn');
+      warn.dataset.role = sec.role;
+      warn.textContent = sec.warn;
+
+      for (const name of SOLDIER_ORDER) {
+        const t = SOLDIER_TYPES[name];
+        if (t.from !== sec.from) continue;
+        const row = this.el('div', panel, 'r');
+        row.dataset.soldier = name;
+
+        const label = document.createElement('span');
+        label.className = 'nm';
+        label.textContent = t.label;
+        label.title = t.description;
+        row.appendChild(label);
+
+        const price = document.createElement('span');
+        price.className = 'c';
+        const goods = Object.entries(t.cost)
+          .map(([r, n]) => `${n} ${RESOURCE_LABELS[r as Resource] ?? r}`).join(' ');
+        price.textContent = `${t.gold}g${goods ? ' + ' + goods : ''}`;
+        row.appendChild(price);
+
+        const count = document.createElement('span');
+        count.className = 'v';
+        count.dataset.count = name;
+        row.appendChild(count);
+
+        const b = document.createElement('button');
+        b.className = 'tog';
+        b.textContent = t.from === 'siege_camp' ? 'Build' : 'Recruit';
+        b.dataset.recruit = name;
+        b.onclick = () => {
+          const r = this.onRecruit(name);
+          if (r !== 'ok') this.state.notify(r, 'warn');
+        };
+        row.appendChild(b);
       }
-      const row = this.el('div', panel, 'r');
-      row.dataset.soldier = name;
-
-      const label = document.createElement('span');
-      label.className = 'nm';
-      label.textContent = t.label;
-      label.title = t.description;
-      row.appendChild(label);
-
-      const price = document.createElement('span');
-      price.className = 'c';
-      const goods = Object.entries(t.cost).map(([r, n]) => `${n} ${r}`).join(' ');
-      price.textContent = `${t.gold}g${goods ? ' + ' + goods : ''}`;
-      row.appendChild(price);
-
-      const count = document.createElement('span');
-      count.className = 'v';
-      count.dataset.count = name;
-      row.appendChild(count);
-
-      const b = document.createElement('button');
-      b.className = 'tog';
-      b.textContent = 'Recruit';
-      b.dataset.recruit = name;
-      b.onclick = () => {
-        const r = this.onRecruit(name);
-        if (r !== 'ok') this.state.notify(r, 'warn');
-      };
-      row.appendChild(b);
     }
 
     const foot = this.el('div', panel, 'row');
@@ -617,6 +635,29 @@ export class Hud {
     const hint = this.el('div', panel, 'hint');
     hint.innerHTML = 'Click a soldier to select · <b>Shift-drag</b> for a box ·<br>'
                    + 'Double-click to take every one of that kind · Right-click to move';
+  }
+
+  /**
+   * Workshop recipes. Clicking cycles the product on that building.
+   *
+   * The list is rebuilt from state each frame; the click lives on the panel
+   * so it survives the rebuild, the same reason the market is not innerHTML.
+   */
+  private buildWorkshops(): void {
+    const panel = this.views['workshops'];
+    this.el('h4', panel).textContent = 'Workshops';
+    const list = this.el('div', panel);
+    list.dataset.role = 'workshop-list';
+    const hint = this.el('div', panel, 'hint');
+    hint.textContent = 'Click a product to switch what that workshop makes.';
+    panel.addEventListener('click', e => {
+      const t = e.target as HTMLElement;
+      const id = t.dataset.cycle;
+      if (!id) return;
+      const b = this.state.buildings.find(x => x.id === Number(id));
+      if (!b?.def.recipes?.length) return;
+      b.recipe = ((b.recipe ?? 0) + 1) % b.def.recipes.length;
+    });
   }
 
   private buildMarket(): void {
@@ -757,6 +798,7 @@ export class Hud {
     }
     this.buildMarket();          // fills the market view with live controls
     this.buildBarracks();
+    this.buildWorkshops();
     this.setView('food');
   }
 
@@ -810,6 +852,7 @@ export class Hud {
       'gold', 'wood', 'stone', 'iron', 'pitch', 'wheat', 'flour',
       'bread', 'cheese', 'apples', 'meat', 'hops', 'ale', 'pigs',
     ];
+    for (const r of WEAPON_RESOURCES) if (s.stock[r] > 0) shown.push(r);
     this.topbar.innerHTML = shown.map(r => {
       const n = r === 'gold' ? Math.floor(s.gold) : s.stock[r as Resource];
       const label = r === 'gold' ? 'Gold' : RESOURCE_LABELS[r as Resource];
@@ -837,6 +880,10 @@ export class Hud {
         `${s.totalFood} / ${s.granaryCapacity}</b></div>` +
       `<div class="row"><span>Stockpile</span><b style="color:${yardColour}">` +
         `${s.stockpileUsed} / ${s.stockpileCapacity}</b></div>` +
+      (s.armouryCapacity
+        ? `<div class="row"><span>Armoury</span><b>` +
+          `${s.armouryUsed} / ${s.armouryCapacity}</b></div>`
+        : '') +
       `<div class="row"><span>Popularity</span><b>${pct}</b></div>` +
       `<div class="bar"><i style="width:${pct}%;background:${colour}"></i></div>` +
       // Only shown when it matters. A permanent "Enemies 0" row trains the eye
@@ -959,6 +1006,27 @@ export class Hud {
         (led.warm ? '' : '<div class="hint">measuring…</div>');
     }
 
+    if (this.view === 'workshops' && !this.rightPanel.classList.contains('hidden')) {
+      const list = this.views.workshops.querySelector('[data-role="workshop-list"]') as HTMLElement;
+      if (list) {
+        const shops = this.state.buildings.filter(b => b.def.recipes?.length);
+        if (!shops.length) {
+          list.innerHTML = '<div class="hint">Build a fletcher, poleturner or blacksmith.</div>';
+        } else {
+          list.innerHTML = shops.map(b => {
+            const rec = b.def.recipes!;
+            const i = ((b.recipe ?? 0) % rec.length + rec.length) % rec.length;
+            const prod = currentProduction(b);
+            const making = rec[i].label;
+            const out = prod ? RESOURCE_LABELS[prod.output] : making;
+            return `<div class="r"><span class="nm">${b.def.label}</span>` +
+              `<button class="tog" data-cycle="${b.id}" title="Click to switch">` +
+              `${making} → ${out}</button></div>`;
+          }).join('');
+        }
+      }
+    }
+
     if (this.view === 'barracks' && !this.rightPanel.classList.contains('hidden')) {
       const panel = this.views.barracks;
       const has = s.buildings.some(b => b.name === 'barracks');
@@ -967,6 +1035,9 @@ export class Hud {
       const hasSiege = s.buildings.some(b => b.name === 'siege_camp');
       const nosiege = panel.querySelector('[data-role="nosiege"]') as HTMLElement;
       if (nosiege) nosiege.style.display = hasSiege ? 'none' : '';
+      const hasMercs = s.buildings.some(b => b.name === 'mercenary_post');
+      const nomercs = panel.querySelector('[data-role="nomercs"]') as HTMLElement;
+      if (nomercs) nomercs.style.display = hasMercs ? 'none' : '';
       const counts = this.armyCounts();
       let total = 0;
       for (const el of Array.from(panel.querySelectorAll('[data-count]'))) {
@@ -980,11 +1051,16 @@ export class Hud {
         const t = SOLDIER_TYPES[b.dataset.recruit!];
         // Grey out for the reason it cannot be bought, and say which.
         const src = s.buildings.some(b => b.name === t.from);
-        const why = !src ? (t.from === 'siege_camp' ? 'Build a siege camp first'
-                                                    : 'Build a barracks first')
+        const missing = Object.entries(t.cost)
+          .filter(([r, n]) => s.stock[r as Resource] < (n ?? 0))
+          .map(([r]) => RESOURCE_LABELS[r as Resource]);
+        const needHall = t.from === 'siege_camp' ? 'Build a siege camp first'
+          : t.from === 'mercenary_post' ? 'Build a mercenary post first'
+          : 'Build a barracks first';
+        const why = !src ? needHall
           : s.idle < 1 ? 'No idle peasant to take up arms'
           : s.gold < t.gold ? 'Not enough gold'
-          : !s.canAfford(t.cost) ? 'Not enough materials'
+          : missing.length ? `Need ${missing.join(' and ')} in the armoury`
           : '';
         b.classList.toggle('poor', why !== '');
         b.title = why || t.description;

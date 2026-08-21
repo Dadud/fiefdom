@@ -1,10 +1,11 @@
 import {
-  ALL_RESOURCES, BUILDINGS, RAW_RESOURCES, FOOD_RESOURCES, RATIONS, TAX_LEVELS,
+  ALL_RESOURCES, BUILDINGS, RAW_RESOURCES, FOOD_RESOURCES, WEAPON_RESOURCES, RATIONS, TAX_LEVELS,
   FOOD_VARIETY_BONUS, PRICES, buildingHp, TRADE_BATCH, TRADE_INTERVAL, TRADE_MIN_BAND,
-  INN_CAPACITY, ALE_PER_PERSON_PER_MIN, ALE_POPULARITY_MAX, isFood,
+  INN_CAPACITY, ALE_PER_PERSON_PER_MIN, ALE_POPULARITY_MAX, storeOf, storeLabel,
   RESOURCE_LABELS, STOCKPILE_TILE_CAPACITY, STOCKPILE_LEVELS,
-  GRANARY_TILE_CAPACITY,
-  type BuildingDef, type RationLevel, type Resource, type Store, type TradeOrder,
+  GRANARY_TILE_CAPACITY, ARMOURY_CAPACITY,
+  RELIGION_POPULARITY_MAX, FEAR_POPULARITY, FEAR_LABOUR_PER_POINT, FEAR_SCORE_MAX,
+  type BuildingDef, type RationLevel, type Resource, type PaintedStore, type Store, type TradeOrder,
 } from './defs';
 import { Ledger } from './ledger';
 import { StoreLayout } from './stores';
@@ -22,6 +23,8 @@ export interface PlacedBuilding {
   held: Partial<Record<Resource, number>>;
   /** Damage left before it falls. Only siege engines reduce it. */
   hp: number;
+  /** Which recipe a workshop is set to. Ignored when the building has one product. */
+  recipe: number;
 }
 
 export interface Notice {
@@ -85,6 +88,9 @@ export class GameState {
    */
   aleCoverage = 0;
 
+  /** Fraction of the population currently blessed, 0..1, eased like ale. */
+  religionCoverage = 0;
+
   notices: Notice[] = [];
   elapsed = 0;
   readonly ledger = new Ledger();
@@ -130,17 +136,18 @@ export class GameState {
     return FOOD_RESOURCES.filter(f => this.stock[f] > 0).length;
   }
 
-  hasStore(kind: 'stockpile' | 'granary'): boolean {
+  hasStore(kind: Store): boolean {
+    if (kind === 'armoury') return this.buildings.some(b => b.name === 'armoury');
     return this.buildings.some(b => b.def.storeFor === kind);
   }
 
-  /** Every square of a store, in placement order. */
-  storeTiles(kind: Store): PlacedBuilding[] {
+  /** Every square of a painted store, in placement order. */
+  storeTiles(kind: PaintedStore): PlacedBuilding[] {
     return this.buildings.filter(b => b.def.storeFor === kind);
   }
 
-  /** The layout that owns a good: food to the granary, everything else the yard. */
-  layoutFor(kind: Store): StoreLayout {
+  /** The layout that owns a painted good. Weapons are a pool on the armoury. */
+  layoutFor(kind: PaintedStore): StoreLayout {
     return kind === 'granary' ? this.granary : this.stockpile;
   }
 
@@ -159,15 +166,56 @@ export class GameState {
     return RAW_RESOURCES.reduce((n, r) => n + Math.max(0, this.stock[r]), 0);
   }
 
+  get armouryCapacity(): number {
+    return this.buildings.filter(b => b.name === 'armoury').length * ARMOURY_CAPACITY;
+  }
+
+  get armouryUsed(): number {
+    return WEAPON_RESOURCES.reduce((n, r) => n + Math.max(0, this.stock[r]), 0);
+  }
+
   /** How much more of a good its store will take. */
   roomFor(resource: Resource): number {
-    const kind: Store = isFood(resource) ? 'granary' : 'stockpile';
+    const kind = storeOf(resource);
+    if (kind === 'armoury') {
+      if (!this.hasStore('armoury')) return 0;
+      return Math.max(0, this.armouryCapacity - this.armouryUsed);
+    }
     return this.layoutFor(kind).spaceFor(resource, this.storeTiles(kind), this.stock);
   }
 
   /** How many people the inns could serve if ale holds out. */
   get innCapacity(): number {
     return this.buildings.filter(b => b.name === 'inn').length * INN_CAPACITY;
+  }
+
+  /** How many people chapels, churches and cathedrals can bless. */
+  get religionCapacity(): number {
+    return this.buildings.reduce((n, b) => n + (b.def.religion ?? 0), 0);
+  }
+
+  get hasApothecary(): boolean {
+    return this.buildings.some(b => b.name === 'apothecary');
+  }
+
+  /** Bad buildings minus good, clamped. Positive is cruel. */
+  get fearScore(): number {
+    let good = 0, bad = 0;
+    for (const b of this.buildings) {
+      if (b.def.fear === 'good') good++;
+      else if (b.def.fear === 'bad') bad++;
+    }
+    return Math.max(-FEAR_SCORE_MAX, Math.min(FEAR_SCORE_MAX, bad - good));
+  }
+
+  /**
+   * How fast labourers work. Cruelty hurries them; gardens slow them.
+   *
+   * Applied to the production timer, so a cruel town really does turn out
+   * more goods per minute rather than merely looking busier.
+   */
+  get labourEfficiency(): number {
+    return 1 + this.fearScore * FEAR_LABOUR_PER_POINT;
   }
 
   /**
@@ -200,6 +248,19 @@ export class GameState {
         value: ALE_POPULARITY_MAX * this.aleCoverage,
       });
     }
+    if (this.religionCapacity > 0) {
+      out.push({
+        label: `Religion (${Math.round(this.religionCoverage * 100)}% blessed)`,
+        value: RELIGION_POPULARITY_MAX * this.religionCoverage,
+      });
+    }
+    const fear = this.fearScore;
+    if (fear !== 0) {
+      out.push({
+        label: fear > 0 ? `Cruelty (${fear})` : `Kindness (${-fear})`,
+        value: -fear * FEAR_POPULARITY,
+      });
+    }
     if (this.hunger > 0.02) {
       out.push({
         label: this.hunger > 0.6 ? 'People are starving!' : 'Food running short',
@@ -208,6 +269,9 @@ export class GameState {
     }
     if (this.population >= this.housing) {
       out.push({ label: 'Overcrowded', value: -6 });
+      if (!this.hasApothecary) {
+        out.push({ label: 'Disease', value: -8 });
+      }
     }
     return out;
   }
@@ -295,7 +359,7 @@ export class GameState {
         if (n <= 0) {
           // Distinguish the two, or a full yard reads as bankruptcy.
           this.notify(room <= 0
-            ? `No room in the ${isFood(r) ? 'granary' : 'stockpile'} for ` +
+            ? `No room in the ${storeLabel(storeOf(r))} for ` +
               RESOURCE_LABELS[r].toLowerCase()
             : 'Not enough gold to buy', 'warn');
           continue;
@@ -337,7 +401,7 @@ export class GameState {
 
   /** Deposit produced goods, but only if the matching store has room. */
   deposit(resource: Resource, amount: number): boolean {
-    const needed = isFood(resource) ? 'granary' : 'stockpile';
+    const needed = storeOf(resource);
     if (!this.hasStore(needed)) return false;
 
     // A part load is accepted and the remainder spills. The carrier is already
@@ -348,7 +412,8 @@ export class GameState {
     const room = this.roomFor(resource);
     const put = Math.min(amount, room);
     if (put <= 0) {
-      const where = needed === 'granary' ? 'The granary' : 'The stockpile';
+      const where = needed === 'granary' ? 'The granary'
+        : needed === 'armoury' ? 'The armoury' : 'The stockpile';
       this.notify(
         `${where} is full — nowhere to put ${RESOURCE_LABELS[resource].toLowerCase()}`,
         'warn');
@@ -386,6 +451,7 @@ export class GameState {
     const def = BUILDINGS[name];
     const b: PlacedBuilding = {
       id: this.nextId++, name, def, x, z, staff: 0, held: {}, hp: buildingHp(def),
+      recipe: 0,
     };
     this.buildings.push(b);
     return b;
@@ -450,6 +516,13 @@ export class GameState {
       if (this.aleInInns > 0) aleTarget = served / this.population;
     }
     this.aleCoverage += (aleTarget - this.aleCoverage) * Math.min(1, dt * 0.25);
+
+    // --- religion ---
+    let relTarget = 0;
+    if (this.religionCapacity > 0 && this.population > 0) {
+      relTarget = Math.min(1, this.religionCapacity / this.population);
+    }
+    this.religionCoverage += (relTarget - this.religionCoverage) * Math.min(1, dt * 0.25);
 
     // --- hunger ---
     const empty = this.totalFood <= 0 ? 1 : 0;
