@@ -95,6 +95,18 @@ const CSS = `
 #menu .slot button:hover { background: #f0c869; }
 #menu .note { margin-top: 16px; font-size: 10.5px; opacity: .45; max-width: 620px;
               text-align: center; line-height: 1.6; }
+@media (max-width: 640px) {
+  #menu { padding: 24px 12px calc(28px + env(safe-area-inset-bottom, 0px)); }
+  #menu h1 { font-size: 32px; letter-spacing: 6px; }
+  #menu .go { width: 100%; max-width: 360px; min-height: 48px; }
+  #menu .map { min-height: 44px; }
+  #menu .own button, #menu .slot button { min-height: 44px; }
+}
+html.touch #menu { padding: 24px 12px calc(28px + env(safe-area-inset-bottom, 0px)); }
+html.touch #menu .go { width: 100%; max-width: 360px; min-height: 48px; }
+html.touch #menu .map, html.touch #menu .own button, html.touch #menu .slot button {
+  min-height: 44px;
+}
 `;
 
 export function showMenu(): Promise<MenuChoice> {
