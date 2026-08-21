@@ -328,6 +328,9 @@ function step(army: Army, seconds: number, dt = 0.1): void {
       if (kind === 'armoury') return state.buildings.find(b => b.name === 'armoury') ?? null;
       return state.buildings.find(b => b.def.storeFor === kind) ?? null;
     },
+    nearestDrop(kind, x, z) {
+      return this.nearestStore(kind, x, z);
+    },
     workSpot: (b) => ({ x: b.x + 1.5, z: b.z + 3.2 }),
     haulerNear: () => true,
     harvest: () => {},
