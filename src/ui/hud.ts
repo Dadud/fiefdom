@@ -445,9 +445,14 @@ export class Hud {
       const cat = document.createElement('button');
       cat.dataset.group = String(gi);
       cat.innerHTML = `<i>${gi + 1}</i>${group.label}`;
-      cat.onclick = () => this.openCategory(gi === this.openGroup ? null : gi);
+      cat.onclick = () => this.pickCategory(gi);
       this.buildBar.appendChild(cat);
     });
+  }
+
+  /** Digit shortcut: open a category, or close it if it is already open. */
+  pickCategory(gi: number): void {
+    this.openCategory(gi === this.openGroup ? null : gi);
   }
 
   /** Show one category, or none. Pass the index already open to close it. */

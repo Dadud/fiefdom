@@ -476,9 +476,10 @@ export const ALE_POPULARITY_MAX = 10;
 /**
  * Eating a variety of foods pleases people, as in the original.
  * Indexed by how many DIFFERENT foods are in the granary, so the array must
- * have an entry for every possible count -- adding meat made four possible.
+ * have an entry for every possible count -- adding meat made four possible,
+ * fish made five.
  */
-export const FOOD_VARIETY_BONUS = [0, 0, 4, 8, 12];
+export const FOOD_VARIETY_BONUS = [0, 0, 4, 8, 12, 16];
 
 /**
  * What you can buy at the barracks.
