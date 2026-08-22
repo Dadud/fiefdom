@@ -2354,7 +2354,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       repairUnderCursor(mouseX, mouseY);
     }
     if (k === 'b') hud.toggleBuild();
-    if (k >= '1' && k <= '6') hud.openCategory(Number(k) - 1);
+    if (k >= '1' && k <= '6') hud.pickCategory(Number(k) - 1);
     if (k === 'm') hud.toggleMarket();
     if (k === 't') hud.toggleStats();
     if (k === 'g') {
