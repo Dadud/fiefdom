@@ -28,14 +28,14 @@ import {
   BUILDINGS, STORE_SPRITES, SOLDIER_TYPES, buildingHp, canGarrison,
   GARRISON_HEIGHT, MARSH_SPEED_FOOT, MARSH_SPEED_SIEGE,
   MOAT_SPEED_FOOT, MOAT_SPEED_SIEGE, PIT_DPS, WELL_RADIUS, WATER_POT_RADIUS,
-  unitSprite, UNIT_TINT, blocksPath, isFlammable, repairStone, refundFor,
+  unitSprite, UNIT_TINT, UNIT_SCALE, blocksPath, isFlammable, repairStone, refundFor,
   BURN_SECONDS, BURN_RADIUS, BURN_DPS, IGNITE_RADIUS, PAINTED_STORES, PILE_SPRITE,
   OIL_DUMP_COOLDOWN, OIL_DUMP_RANGE, OIL_DUMP_SECONDS,
   BUILDING_FIRE_SECONDS, BUILDING_FIRE_DPS, BUILDING_FIRE_SPREAD,
   HOUSE_FIRE_PER_MIN, MOAT_DIG_SECONDS, MAX_MOAT_DIGGERS, MAX_FIREFIGHTERS,
   DOUSE_SECONDS, type PaintedStore,
 } from './game/defs';
-import { wallHasAccess, wallPath, buildingAt } from './game/castle';
+import { wallHasAccess, wallPath, buildingAt, verifyCastleRules } from './game/castle';
 
 /** Both painted stores, for the loops that must treat them identically. */
 const STORE_KINDS: readonly PaintedStore[] = PAINTED_STORES;
@@ -1215,6 +1215,8 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     bias: number; depth: number;
     /** Selected soldiers are brightened in place; there is no marker sprite. */
     tint?: [number, number, number];
+    /** 1 is the atlas size. Lords stand taller; dogs run smaller. */
+    scale?: number;
   }
 
   /**
@@ -2675,6 +2677,39 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         bias: footprintDepthBias(1, 1, rot) + (post ? 0.6 : 0),
         depth: depthKey(sd.x, sd.z, rot),
         tint: [kit[0] * extra[0], kit[1] * extra[1], kit[2] * extra[2]],
+        scale: UNIT_SCALE[sd.type] ?? 1,
+      });
+      if (sd.def.ladder && atlas.frames[`siege_ladder_${rot}`]) {
+        figures.push({
+          key: `siege_ladder_${rot}`,
+          x: sd.x + Math.cos(sd.heading) * 0.35,
+          z: sd.z + Math.sin(sd.heading) * 0.35,
+          y: terrain.heightAt(sd.x, sd.z),
+          bias: footprintDepthBias(1, 1, rot) + 0.4,
+          depth: depthKey(sd.x, sd.z, rot),
+        });
+      }
+      if (sd.def.tunnel && (sd.moving || sd.swing > 0)
+          && atlas.frames[`tunnel_dirt_${rot}`]) {
+        const [ax, az] = spriteAnchor(Math.floor(sd.x), Math.floor(sd.z), 1);
+        figures.push({
+          key: `tunnel_dirt_${rot}`, x: ax, z: az,
+          y: terrain.heightAt(sd.x, sd.z),
+          bias: footprintDepthBias(1, 1, rot) - 0.2,
+          depth: depthKey(sd.x, sd.z, rot),
+        });
+      }
+    }
+
+    for (const sh of army.shots) {
+      const key = `missile_${sh.kind}_${rot}`;
+      if (!atlas.frames[key]) continue;
+      figures.push({
+        key, x: sh.x, z: sh.z,
+        y: terrain.heightAt(sh.x, sh.z) + sh.lift,
+        bias: footprintDepthBias(1, 1, rot) + 0.8,
+        depth: depthKey(sh.x, sh.z, rot),
+        tint: sh.kind === 'stone' && sh.targetId !== null ? [1.4, 0.7, 0.4] : undefined,
       });
     }
 
@@ -2738,7 +2773,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       const takeStatic = fi >= figures.length
         || (si < staticSorted.length && staticSorted[si].depth <= figures[fi].depth);
       const it = takeStatic ? staticSorted[si++] : figures[fi++];
-      sprites.add(atlas.frames[it.key], atlas.size, atlasPpu,
+      sprites.add(atlas.frames[it.key], atlas.size, atlasPpu / (it.scale ?? 1),
         it.x, it.y, it.z, it.bias, it.tint);
     }
     sprites.flush();
@@ -3007,6 +3042,12 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
 
   if (restore) applySave(restore);
 
+  {
+    const castleErr = verifyCastleRules();
+    if (castleErr.length) console.error('[castle] rules failed', castleErr);
+    else console.log('[castle] rules ok');
+  }
+
   // Debug handle: lets the sim be inspected and driven from the console
   // without threading test hooks through the game code.
   (window as unknown as Record<string, unknown>).__game = {
@@ -3017,7 +3058,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     },
     decorations, workerWorld, groundType, regrowing, paths, wanderers, hud, herd, army,
     recruit, atlas, spawnRaid, factions, fires, lightPitch,
-    snapshot, applySave, openPause,
+    snapshot, applySave, openPause, verifyCastleRules,
     isPaused: () => paused,
     // Kept singular-friendly for the console: no argument means the first
     // rival, which is the common case while poking at a game.

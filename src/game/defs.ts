@@ -965,6 +965,17 @@ export const GARRISON_RANGE_BONUS = 2.5;
  */
 export const RANGED_THRESHOLD = 3.0;
 
+/** What flies when this troop looses. Null is a melee swing, instant. */
+export function missileOf(type: string): 'arrow' | 'bolt' | 'stone' | null {
+  const def = SOLDIER_TYPES[type];
+  if (!def || def.range < RANGED_THRESHOLD) return null;
+  if (def.siege) return 'stone';
+  if (type === 'slinger') return 'stone';
+  if (type.includes('crossbow') || type.includes('ballista')) return 'bolt';
+  if (type === 'fire_thrower') return 'stone';
+  return 'arrow';
+}
+
 export function canGarrison(name: string): boolean {
   return GARRISON_HEIGHT[name] !== undefined;
 }
@@ -1155,6 +1166,28 @@ export const UNIT_TINT: Partial<Record<string, [number, number, number]>> = {
   lord: [1.45, 1.25, 0.55],
   war_dog: [0.85, 0.65, 0.45],
 };
+
+/**
+ * Drawn size vs the borrowed body. Atlas space cannot hold a second copy of
+ * every clip, so a lord that stands taller and a dog that runs smaller are
+ * how those troops read as themselves until Blender renders unique kit.
+ */
+export const UNIT_SCALE: Partial<Record<string, number>> = {
+  lord: 1.18,
+  knight: 1.12,
+  war_dog: 0.58,
+  assassin: 0.90,
+  slave: 0.92,
+  pikeman: 1.08,
+  siege_tower: 1.32,
+  portable_shield: 1.12,
+  trebuchet: 1.18,
+  ram: 1.05,
+};
+
+/** Tiles per second a missile covers. A 6-tile shot lands in about half a second. */
+export const MISSILE_SPEED = 14;
+export const MISSILE_SPEED_STONE = 9;
 
 export const SOLDIER_TYPES: Record<string, SoldierType> = {
   spearman: {
