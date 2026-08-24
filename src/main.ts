@@ -14,7 +14,7 @@ import { GameState, type PlacedBuilding } from './game/state';
 import { PathGrid } from './game/pathfind';
 import { Herd, HUNT_RADIUS } from './game/wildlife';
 import { Army, PLAYER } from './game/army';
-import { Lord } from './game/lord';
+import { Lord, PERSONALITIES, type PersonalityId } from './game/lord';
 import { WorkerPool, totalHeld, type WorkerWorld } from './game/workers';
 import { Placement, type PlacementWorld } from './game/placement';
 import { Hud } from './ui/hud';
@@ -27,10 +27,14 @@ import { SAVE_VERSION, takeBootIntent, readSlot, type SaveGame } from './game/sa
 import {
   BUILDINGS, STORE_SPRITES, SOLDIER_TYPES, buildingHp, canGarrison,
   GARRISON_HEIGHT, MARSH_SPEED_FOOT, MARSH_SPEED_SIEGE,
-  MOAT_SPEED_FOOT, MOAT_SPEED_SIEGE, PIT_DPS, WELL_RADIUS, unitSprite,
-  BURN_SECONDS, BURN_RADIUS, BURN_DPS, IGNITE_RADIUS, PAINTED_STORES,
-  type PaintedStore,
+  MOAT_SPEED_FOOT, MOAT_SPEED_SIEGE, PIT_DPS, WELL_RADIUS, WATER_POT_RADIUS,
+  unitSprite, blocksPath, isFlammable, repairStone, refundFor,
+  BURN_SECONDS, BURN_RADIUS, BURN_DPS, IGNITE_RADIUS, PAINTED_STORES, PILE_SPRITE,
+  OIL_DUMP_COOLDOWN, OIL_DUMP_RANGE, OIL_DUMP_SECONDS,
+  BUILDING_FIRE_SECONDS, BUILDING_FIRE_DPS, BUILDING_FIRE_SPREAD,
+  HOUSE_FIRE_PER_MIN, type PaintedStore,
 } from './game/defs';
+import { wallHasAccess, buildingAt } from './game/castle';
 
 /** Both painted stores, for the loops that must treat them identically. */
 const STORE_KINDS: readonly PaintedStore[] = PAINTED_STORES;
@@ -168,6 +172,14 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     paths.fill(x, z, w, d, v);
   };
 
+  /** Open gates are holes; closed gates and solid buildings are walls. */
+  const setPathing = (name: string, x: number, z: number, open = true): void => {
+    const def = BUILDINGS[name];
+    if (!def) return;
+    const [w, d] = def.footprint;
+    markSolid(x, z, w, d, blocksPath(def, open));
+  };
+
   /** Does this building have at least one usable door in `region`? */
   function hasAccess(bx: number, bz: number, bw: number, bd: number,
                      region: number): boolean {
@@ -282,14 +294,25 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
    * stone reads as a broken render rather than a banner colour.
    */
   const FACTION_COLOURS: {
-    name: string; unit: [number, number, number]; stone: [number, number, number];
+    name: string; personality: PersonalityId;
+    unit: [number, number, number]; stone: [number, number, number];
   }[] = [
-    // Red needs the least push: warming warm sandstone reads immediately.
-    // Cooling it only neutralises, so blue and violet are pushed harder to
-    // land at the same apparent distance from the player's own stone.
-    { name: 'the Red Lord',    unit: [1.50, 0.62, 0.55], stone: [1.30, 0.78, 0.70] },
-    { name: 'the Blue Lord',   unit: [0.55, 0.80, 1.60], stone: [0.62, 0.86, 1.48] },
-    { name: 'the Violet Lord', unit: [1.22, 0.56, 1.50], stone: [1.14, 0.72, 1.36] },
+    { name: 'the Rat',     personality: 'rat',
+      unit: [1.50, 0.62, 0.55], stone: [1.30, 0.78, 0.70] },
+    { name: 'the Snake',   personality: 'snake',
+      unit: [0.55, 0.80, 1.60], stone: [0.62, 0.86, 1.48] },
+    { name: 'the Pig',     personality: 'pig',
+      unit: [1.22, 0.56, 1.50], stone: [1.14, 0.72, 1.36] },
+    { name: 'the Wolf',    personality: 'wolf',
+      unit: [1.05, 1.05, 1.05], stone: [0.92, 0.92, 0.98] },
+    { name: 'the Sultan',  personality: 'sultan',
+      unit: [1.45, 1.15, 0.45], stone: [1.22, 1.05, 0.70] },
+    { name: 'the Caliph',  personality: 'caliph',
+      unit: [0.70, 1.20, 0.72], stone: [0.78, 1.10, 0.80] },
+    { name: 'Saladin',     personality: 'saladin',
+      unit: [0.85, 0.70, 1.40], stone: [0.90, 0.80, 1.22] },
+    { name: 'King Richard', personality: 'richard',
+      unit: [1.35, 1.28, 0.85], stone: [1.18, 1.12, 0.88] },
   ];
 
   /** Gap between off-map raids, once they are switched on at all. */
@@ -314,12 +337,15 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     name: string; x: number; z: number; hp: number;
     /** Workers the lord has put in it. He manages this; we just store it. */
     staff: number;
+    ablaze: number;
+    open: boolean;
   }
 
   /** Everything one rival lord owns. */
   interface Faction {
     id: number;
     name: string;
+    personality: PersonalityId;
     unitTint: [number, number, number];
     stoneTint: [number, number, number];
     buildings: EnemyBuilding[];
@@ -682,6 +708,29 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     for (const sd of army.mine) n[sd.type] = (n[sd.type] ?? 0) + 1;
     return n;
   };
+  hud.selectionInfo = () => {
+    const sel = army.selected;
+    return { n: sel.length, stance: sel[0]?.stance ?? null };
+  };
+  hud.onStance = st => {
+    const n = army.setStance(st);
+    if (n) state.notify(`${n} ${st.replace('_', ' ')}`, 'info');
+  };
+  hud.minimapSample = () => ({
+    w: MAP_W, h: MAP_H,
+    buildings: [
+      ...state.buildings.map(b => ({
+        x: b.x, z: b.z, w: b.def.footprint[0], d: b.def.footprint[1], enemy: false,
+      })),
+      ...allEnemyBuildings().map(b => {
+        const [w, d] = BUILDINGS[b.name].footprint;
+        return { x: b.x, z: b.z, w, d, enemy: true };
+      }),
+    ],
+    units: army.soldiers.map(s => ({ x: s.x, z: s.z, enemy: s.side !== PLAYER })),
+    camX: iso.target.x, camZ: iso.target.z,
+  });
+  hud.onMinimapClick = (x, z) => iso.panTo(x, z);
 
   /**
    * Recompute the legal-placement overlay. Runs once per selection change, not
@@ -759,6 +808,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   // player below the growth threshold before they have done anything.
   place('hovel', kx + 4, kz - 4);
   place('hovel', kx - 4, kz - 4);
+  if (keep) army.recruit('lord', keep.x + 1.4, keep.z + 1.4);
   state.assignWorkers();
   workers.sync();
 
@@ -801,9 +851,12 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     for (let dz = 0; dz < d; dz++) {
       for (let dx = 0; dx < w; dx++) if (occupied[(z + dz) * MAP_W + (x + dx)]) return false;
     }
-    f.buildings.push({ name, x, z, hp: buildingHp(BUILDINGS[name]), staff: 0 });
+    f.buildings.push({
+      name, x, z, hp: buildingHp(BUILDINGS[name]), staff: 0,
+      ablaze: 0, open: true,
+    });
     markArea(x, z, w, d);
-    if (!BUILDINGS[name].walkable) markSolid(x, z, w, d);
+    setPathing(name, x, z, true);
     return true;
   };
 
@@ -834,7 +887,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     for (let i = 0; i < want; i++) {
       const colour = FACTION_COLOURS[i];
       const f: Faction = {
-        id: i + 1, name: colour.name,
+        id: i + 1, name: colour.name, personality: colour.personality,
         unitTint: colour.unit, stoneTint: colour.stone,
         buildings: [], keep: null, ring: [], gate: null,
         lord: null as unknown as Lord, defeated: false,
@@ -871,6 +924,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         const c = { x: keepSite.x + 1, z: keepSite.z + 1 };
         f.keep = c;
         placedKeeps.push(c);
+        army.recruit('lord', c.x, c.z, f.id);
         placeEnemyNear(f, 'hovel', keepSite.x - 5, keepSite.z + 3, 10);
 
         const R = 7;
@@ -1238,6 +1292,11 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       if (f.side === PLAYER) {
         state.notify(`Your ${f.def.label.toLowerCase()} has fallen`, 'warn');
       }
+      if (f.def.lord) {
+        defeatSide(f.side, f.side === PLAYER
+          ? 'Your lord has fallen!'
+          : `${factionOf(f.side)?.name ?? 'The enemy lord'} has been slain!`);
+      }
     }
     const keep = state.buildings.find(b => b.name === 'keep');
     if (!keep) return;
@@ -1325,14 +1384,15 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     // Wells drown nearby fire. Pitch you light next to a well is a wasted
     // ditch -- that is the trade: a town that can put fires out is a town
     // that cannot use them as a wall.
-    const wells = state.buildings.filter(b => b.name === 'well');
-    if (wells.length) {
+    const quenchers = state.buildings.filter(b => b.name === 'well' || b.name === 'water_pot');
+    if (quenchers.length) {
       for (let i = fires.length - 1; i >= 0; i--) {
         const f = fires[i];
         const cx = f.x + 0.5, cz = f.z + 0.5;
-        if (wells.some(w => {
+        if (quenchers.some(w => {
           const [ww, wd] = w.def.footprint;
-          return Math.hypot(w.x + ww / 2 - cx, w.z + wd / 2 - cz) <= WELL_RADIUS;
+          const r = w.name === 'well' ? WELL_RADIUS : WATER_POT_RADIUS;
+          return Math.hypot(w.x + ww / 2 - cx, w.z + wd / 2 - cz) <= r;
         })) {
           fires.splice(i, 1);
         }
@@ -1369,6 +1429,161 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       if (u.hp <= 0 || u.side === PLAYER) continue;
       const tx = Math.floor(u.x), tz = Math.floor(u.z);
       if (pits.some(p => p.x === tx && p.z === tz)) u.hp -= PIT_DPS * dt;
+    }
+  }
+
+  function quenchAt(x: number, z: number, w: number, d: number): boolean {
+    const cx = x + w / 2, cz = z + d / 2;
+    return state.buildings.some(q => {
+      if (q.name !== 'well' && q.name !== 'water_pot') return false;
+      const [qw, qd] = q.def.footprint;
+      const r = q.name === 'well' ? WELL_RADIUS : WATER_POT_RADIUS;
+      return Math.hypot(q.x + qw / 2 - cx, q.z + qd / 2 - cz) <= r;
+    });
+  }
+
+  function ignitePlayer(b: PlacedBuilding): void {
+    if (!isFlammable(b.name) || quenchAt(b.x, b.z, b.def.footprint[0], b.def.footprint[1])) return;
+    b.ablaze = Math.max(b.ablaze, BUILDING_FIRE_SECONDS);
+  }
+
+  function igniteEnemy(b: EnemyBuilding): void {
+    const def = BUILDINGS[b.name];
+    if (!def || !isFlammable(b.name)) return;
+    const [w, d] = def.footprint;
+    if (quenchAt(b.x, b.z, w, d)) return;
+    b.ablaze = Math.max(b.ablaze, BUILDING_FIRE_SECONDS);
+  }
+
+  /**
+   * Oil pots, building fires, slaves with torches, dog cages, walking priests.
+   */
+  function updateCastle(dt: number): void {
+    for (const pot of state.buildings) {
+      if (pot.name !== 'oil_pot') continue;
+      pot.cool = Math.max(0, pot.cool - dt);
+      if (pot.cool > 0 || (state.stock.oil ?? 0) < 1) continue;
+      const cx = pot.x + 0.5, cz = pot.z + 0.5;
+      const under = army.soldiers.filter(s =>
+        s.side !== PLAYER && s.hp > 0 && !s.garrison
+        && Math.hypot(s.x - cx, s.z - cz) <= OIL_DUMP_RANGE);
+      if (!under.length) continue;
+      state.consume('oil', 1);
+      pot.cool = OIL_DUMP_COOLDOWN;
+      fires.push({ x: pot.x, z: pot.z, until: state.elapsed + OIL_DUMP_SECONDS,
+                   seed: (pot.x * 3 + pot.z) & 7 });
+      for (const s of under) s.hp -= 18;
+      state.notify('Boiling oil!', 'info');
+    }
+
+    for (const f of fires) {
+      const cx = f.x + 0.5, cz = f.z + 0.5;
+      for (const b of state.buildings) {
+        const [w, d] = b.def.footprint;
+        if (distToFootprint(cx, cz, b.x, b.z, w, d) <= 1.4) ignitePlayer(b);
+      }
+      for (const fac of factions) {
+        for (const b of fac.buildings) {
+          const [w, d] = BUILDINGS[b.name].footprint;
+          if (distToFootprint(cx, cz, b.x, b.z, w, d) <= 1.4) igniteEnemy(b);
+        }
+      }
+    }
+
+    for (const u of army.soldiers) {
+      if (!u.def.ignite || u.hp <= 0) continue;
+      if (u.side === PLAYER) {
+        for (const fac of factions) {
+          for (const b of fac.buildings) {
+            const [w, d] = BUILDINGS[b.name].footprint;
+            if (distToFootprint(u.x, u.z, b.x, b.z, w, d) <= 1.6) igniteEnemy(b);
+          }
+        }
+      } else {
+        for (const b of state.buildings) {
+          const [w, d] = b.def.footprint;
+          if (distToFootprint(u.x, u.z, b.x, b.z, w, d) <= 1.6) ignitePlayer(b);
+        }
+      }
+    }
+
+    for (const b of [...state.buildings]) {
+      if (b.ablaze <= 0) continue;
+      if (quenchAt(b.x, b.z, b.def.footprint[0], b.def.footprint[1])) { b.ablaze = 0; continue; }
+      b.ablaze -= dt;
+      damagePlayerBuilding(b, BUILDING_FIRE_DPS * dt);
+      if (b.ablaze <= 0 || !state.buildings.includes(b)) continue;
+      for (const o of state.buildings) {
+        if (o === b || o.ablaze > 0) continue;
+        const [w, d] = o.def.footprint;
+        if (distToFootprint(b.x + b.def.footprint[0] / 2, b.z + b.def.footprint[1] / 2,
+                            o.x, o.z, w, d) <= BUILDING_FIRE_SPREAD) ignitePlayer(o);
+      }
+    }
+
+    for (const fac of factions) {
+      for (const b of [...fac.buildings]) {
+        if (b.ablaze <= 0) continue;
+        const def = BUILDINGS[b.name];
+        const [w, d] = def.footprint;
+        if (quenchAt(b.x, b.z, w, d)) { b.ablaze = 0; continue; }
+        b.ablaze -= dt;
+        damageEnemyBuilding(fac, b, BUILDING_FIRE_DPS * dt);
+        if (b.ablaze <= 0 || !fac.buildings.includes(b)) continue;
+        for (const o of fac.buildings) {
+          if (o === b || o.ablaze > 0) continue;
+          const [ow, od] = BUILDINGS[o.name].footprint;
+          if (distToFootprint(b.x + w / 2, b.z + d / 2, o.x, o.z, ow, od)
+              <= BUILDING_FIRE_SPREAD) igniteEnemy(o);
+        }
+      }
+    }
+
+    for (const h of state.buildings) {
+      if (h.name !== 'hovel') continue;
+      if (Math.random() < (HOUSE_FIRE_PER_MIN / 60) * dt) ignitePlayer(h);
+    }
+
+    for (const cage of state.buildings) {
+      if (cage.name !== 'dog_cage' || dogsLoosed.has(cage.id)) continue;
+      const near = army.enemies.some(e =>
+        Math.hypot(e.x - (cage.x + 1), e.z - (cage.z + 1)) < 8);
+      if (!near) continue;
+      dogsLoosed.add(cage.id);
+      for (let i = 0; i < 3; i++) {
+        army.recruit('war_dog', cage.x + 0.6 + i * 0.35, cage.z + 2.1);
+      }
+      state.notify('The dogs are loosed!', 'info');
+    }
+
+    const homes = state.buildings.filter(b => (b.def.priests ?? 0) > 0);
+    const want = homes.reduce((n, b) => n + (b.def.priests ?? 0), 0);
+    while (priests.length < want) {
+      const h = homes[priests.length % Math.max(1, homes.length)];
+      if (!h) break;
+      priests.push({
+        x: h.x + 1, z: h.z + 1, tx: h.x + 1, tz: h.z + 1,
+        heading: 0, phase: Math.random(), moving: false,
+        homeX: h.x + 1, homeZ: h.z + 1,
+      });
+    }
+    if (priests.length > want) priests.length = want;
+    const houses = state.buildings.filter(b => b.name === 'hovel' || b.name === 'keep');
+    for (const p of priests) {
+      p.phase += dt;
+      if (!p.moving) {
+        const dest = houses[Math.floor(Math.random() * Math.max(1, houses.length))] ?? null;
+        p.tx = dest ? dest.x + 1 + (Math.random() - 0.5) * 2 : p.homeX;
+        p.tz = dest ? dest.z + dest.def.footprint[1] + 0.6 : p.homeZ;
+        p.moving = true;
+      }
+      const dx = p.tx - p.x, dz = p.tz - p.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.15) { p.moving = false; continue; }
+      const step = 1.15 * dt;
+      p.heading = Math.atan2(dz, dx);
+      const t = Math.min(1, step / dist);
+      p.x += dx * t; p.z += dz * t;
     }
   }
 
@@ -1430,10 +1645,12 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     if (b.name === 'keep' && !f.defeated) {
       f.defeated = true;
       f.lord.defeated = true;
+      for (const s of army.of(f.id)) if (s.def.lord) s.hp = 0;
       const left = factions.filter(o => !o.defeated).length;
       state.notify(left
         ? `${f.name}'s keep has fallen. ${left} rival${left === 1 ? '' : 's'} left.`
         : `${f.name}'s keep has fallen. The field is yours!`, 'info');
+      if (!left) endGame('win');
     }
   }
 
@@ -1446,6 +1663,26 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     razeTiles(b.x, b.z, w, d);
     state.notify(`Your ${b.def.label.toLowerCase()} has been destroyed!`, 'warn');
     workers.sync();
+    if (b.name === 'keep') endGame('lose');
+  }
+
+  function endGame(kind: 'win' | 'lose'): void {
+    if (ended) return;
+    ended = kind;
+    state.notify(kind === 'win'
+      ? 'Victory — every rival lord is dead and their keeps are yours.'
+      : 'Defeat — your lord has fallen.', 'warn');
+    openPause();
+  }
+
+  function defeatSide(side: number, reason: string): void {
+    if (side === PLAYER) { endGame('lose'); return; }
+    const f = factionOf(side);
+    if (!f || f.defeated) return;
+    f.defeated = true;
+    f.lord.defeated = true;
+    state.notify(reason, 'info');
+    if (!factions.some(o => !o.defeated)) endGame('win');
   }
 
   /**
@@ -1522,7 +1759,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         return null;
       },
       notify: (t: string) => state.notify(`${f.name}: ${t}`, 'warn'),
-    }, f.id);
+    }, f.id, PERSONALITIES[f.personality] ?? PERSONALITIES.wolf);
   }
 
   /** Relayout both stores. Returns whether anything DRAWN changed. */
@@ -1564,7 +1801,9 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       const art = STORE_SPRITES[kind];
       for (const p of state.layoutFor(kind).piles) {
         squareAt.set(`${p.x},${p.z}`,
-          p.res && p.level > 0 ? `${art.prefix}_${p.res}_${p.level}` : art.empty);
+          p.res && p.level > 0
+            ? `${art.prefix}_${PILE_SPRITE[p.res] ?? p.res}_${p.level}`
+            : art.empty);
       }
     }
     for (const b of state.buildings) {
@@ -1599,6 +1838,83 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
   // shift-drag; a plain click picks the soldier under the cursor.
   /** Roughly how tall a soldier sprite stands above its feet, in pixels. */
   const SOLDIER_PICK_HEIGHT = 24;
+
+  let pendingOrder: null | 'attack' | { kind: 'patrol'; ax: number; az: number } = null;
+  let ended: 'win' | 'lose' | null = null;
+  const dogsLoosed = new Set<number>();
+  const priests: {
+    x: number; z: number; tx: number; tz: number;
+    heading: number; phase: number; moving: boolean;
+    homeX: number; homeZ: number;
+  }[] = [];
+
+  function toggleGate(b: PlacedBuilding): void {
+    if (!b.def.gate) return;
+    b.open = !b.open;
+    const [w, d] = b.def.footprint;
+    markSolid(b.x, b.z, w, d, blocksPath(b.def, b.open));
+    staticDirty = true;
+    state.notify(b.open
+      ? `${b.def.label} open — anyone may pass`
+      : `${b.def.label} closed — the way is sealed`);
+  }
+
+  function handlePendingOrder(x: number, z: number): void {
+    if (!pendingOrder) return;
+    if (pendingOrder === 'attack') {
+      const n = army.orderAttackMove(x, z);
+      state.notify(n ? `${n} attack-moving` : 'They cannot reach there', n ? 'info' : 'warn');
+      pendingOrder = null;
+      return;
+    }
+    const n = army.orderPatrol(pendingOrder.ax, pendingOrder.az, x, z);
+    state.notify(n ? `${n} on patrol` : 'They cannot reach there', n ? 'info' : 'warn');
+    pendingOrder = null;
+  }
+
+  function playerBuildingAt(x: number, z: number): PlacedBuilding | null {
+    return buildingAt(state.buildings, x, z);
+  }
+
+  function deleteUnderCursor(px: number, py: number): void {
+    const t = pickTile(px, py);
+    const b = playerBuildingAt(t.x, t.z);
+    if (!b) { state.notify('Nothing to demolish', 'warn'); return; }
+    if (b.name === 'keep') { state.notify('You cannot demolish the keep', 'warn'); return; }
+    const refund = refundFor(b.def, b.hp);
+    for (const [r, n] of Object.entries(refund)) state.deposit(r as never, n ?? 0);
+    const [w, d] = b.def.footprint;
+    const wasDrawbridge = b.def.onMoat;
+    const bx = b.x, bz = b.z;
+    state.removeBuilding(b);
+    evictGarrison(bx, bz);
+    razeTiles(bx, bz, w, d);
+    if (wasDrawbridge) {
+      state.addBuilding('moat', bx, bz);
+      markArea(bx, bz, 1, 1);
+    }
+    workers.sync();
+    const bits = Object.entries(refund).map(([r, n]) => `${n} ${r}`).join(', ');
+    state.notify(bits ? `Demolished — recovered ${bits}` : 'Demolished', 'info');
+  }
+
+  function repairUnderCursor(px: number, py: number): void {
+    const t = pickTile(px, py);
+    const b = playerBuildingAt(t.x, t.z);
+    if (!b) { state.notify('Nothing to repair', 'warn'); return; }
+    const max = buildingHp(b.def);
+    if (b.hp >= max) { state.notify('Already in good repair', 'info'); return; }
+    const cost = repairStone(b.def, b.hp);
+    if (state.stock.stone < cost) {
+      state.notify(`Need ${cost} stone to repair`, 'warn');
+      return;
+    }
+    state.consume('stone', cost);
+    b.hp = max;
+    b.ablaze = 0;
+    state.notify(`Repaired ${b.def.label.toLowerCase()} for ${cost} stone`, 'info');
+    staticDirty = true;
+  }
 
   const selBox = document.createElement('div');
   selBox.style.cssText = 'position:fixed;border:1px solid #f0c869;' +
@@ -1651,9 +1967,24 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       return;
     }
 
-    // plain click with nothing being built: pick a soldier
+    // plain click with nothing being built: pick a soldier, or toggle a gate
     if (!dragMoved && !placement.selected) {
       const w = pickWorld(e.clientX, e.clientY);
+      if (pendingOrder) {
+        handlePendingOrder(w.x, w.z);
+        return;
+      }
+      if (army.selected.length) {
+        if (!army.selectAt(w.x, w.z, e.shiftKey) && !e.shiftKey) army.clearSelection();
+        return;
+      }
+      const tx = Math.floor(w.x), tz = Math.floor(w.z);
+      const gate = state.buildings.find(b => {
+        if (!b.def.gate) return false;
+        const [bw, bd] = b.def.footprint;
+        return tx >= b.x && tx < b.x + bw && tz >= b.z && tz < b.z + bd;
+      });
+      if (gate) { toggleGate(gate); return; }
       if (!army.selectAt(w.x, w.z, e.shiftKey) && !e.shiftKey) army.clearSelection();
       return;
     }
@@ -1663,7 +1994,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       const spot = placement.hover;
       // A walkable building cannot seal anything off, so it skips the test --
       // which also means painting a large yard never trips "would block the way".
-      if (pending && spot && !BUILDINGS[pending].walkable) {
+      if (pending && spot && !BUILDINGS[pending].walkable && !BUILDINGS[pending].gate) {
         const [pw, pd] = BUILDINGS[pending].footprint;
         if (wouldSealSomethingOff(spot.x, spot.z, pw, pd)) {
           paths.fill(spot.x, spot.z, pw, pd, false);
@@ -1677,7 +2008,16 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         const b = state.buildings[state.buildings.length - 1];
         const [w, d] = b.def.footprint;
         markArea(b.x, b.z, w, d);
-        if (!b.def.walkable) markSolid(b.x, b.z, w, d);
+        setPathing(b.name, b.x, b.z, b.open);
+        if (b.def.onMoat) {
+          for (let dz = 0; dz < d; dz++) {
+            for (let dx = 0; dx < w; dx++) {
+              const moat = state.buildings.find(m =>
+                m.name === 'moat' && m.x === b.x + dx && m.z === b.z + dz);
+              if (moat) state.removeBuilding(moat);
+            }
+          }
+        }
         workers.sync();
         staticDirty = true;
         // Keep the tool in hand for anything laid in runs -- yard squares,
@@ -1740,6 +2080,13 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         return tx >= b.x && tx < b.x + bw && tz >= b.z && tz < b.z + bd;
       });
       if (post) {
+        const climbers = army.selected.filter(s => s.def.climb || s.def.towerEngine);
+        const needStairs = army.selected.some(s => !s.def.climb && !s.def.towerEngine && !s.def.siege);
+        if (needStairs && !wallHasAccess(state.buildings, post.x, post.z)
+            && !climbers.length) {
+          state.notify('Need stairs to reach that wall', 'warn');
+          return;
+        }
         const [bw, bd] = post.def.footprint;
         const n = army.orderGarrison(post.x, post.z,
                                      post.x + bw / 2, post.z + bd / 2,
@@ -1749,8 +2096,32 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         return;
       }
 
-      const n = army.orderMove(w.x, w.z);
+      // Climb an enemy wall if a ladderman, assassin or siege tower is there.
+      const enemyPost = allEnemyBuildings().find(b => {
+        if (!canGarrison(b.name)) return false;
+        const [bw, bd] = BUILDINGS[b.name].footprint;
+        return tx >= b.x && tx < b.x + bw && tz >= b.z && tz < b.z + bd;
+      });
+      if (enemyPost) {
+        const canClimb = army.selected.some(s => s.def.climb)
+          || army.soldiers.some(s => s.side === PLAYER && s.hp > 0 && s.def.siegeTower
+            && Math.hypot(s.x - enemyPost.x, s.z - enemyPost.z) < 2.6);
+        if (!canClimb) {
+          state.notify('Need laddermen, assassins or a siege tower to climb that', 'warn');
+          return;
+        }
+        const [bw, bd] = BUILDINGS[enemyPost.name].footprint;
+        const n = army.orderGarrison(enemyPost.x, enemyPost.z,
+                                     enemyPost.x + bw / 2, enemyPost.z + bd / 2,
+                                     Math.max(bw, bd) * 0.3);
+        state.notify(n ? `${n} climbing the ${BUILDINGS[enemyPost.name].label.toLowerCase()}`
+                       : 'They cannot reach it', n ? 'info' : 'warn');
+        return;
+      }
+
+      const n = e.shiftKey ? army.orderAttackMove(w.x, w.z) : army.orderMove(w.x, w.z);
       if (!n) state.notify('They cannot reach there', 'warn');
+      else if (e.shiftKey) state.notify(`${n} attack-moving`, 'info');
       return;
     }
     placement.cancel();
@@ -1776,6 +2147,29 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         state.notify(state.buildings.some(b => b.name === 'pitch_ditch')
           ? 'No enemy in the pitch yet' : 'You have no pitch ditches', 'warn');
       }
+    }
+    if (k === 'p' && army.selected.length) {
+      const w = pickWorld(mouseX, mouseY);
+      pendingOrder = { kind: 'patrol', ax: w.x, az: w.z };
+      state.notify('Patrol: click the other end', 'info');
+    }
+    if (k === 'z' && army.selected.length) {
+      const n = army.setStance('aggressive');
+      state.notify(`${n} aggressive`, 'info');
+    }
+    if (k === 'x' && army.selected.length) {
+      const n = army.setStance('stand_ground');
+      state.notify(`${n} standing ground`, 'info');
+    }
+    if (k === 'v' && army.selected.length) {
+      const n = army.setStance('defensive');
+      state.notify(`${n} defensive`, 'info');
+    }
+    if (k === 'x' && !army.selected.length && !placement.selected) {
+      deleteUnderCursor(mouseX, mouseY);
+    }
+    if (k === 'c' && !army.selected.length && !placement.selected) {
+      repairUnderCursor(mouseX, mouseY);
     }
     if (k === 'b') hud.toggleBuild();
     if (k >= '1' && k <= '6') hud.openCategory(Number(k) - 1);
@@ -1833,6 +2227,9 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     if (!from) {
       return def.from === 'siege_camp' ? 'You need a siege camp'
         : def.from === 'mercenary_post' ? 'You need a mercenary post'
+        : def.from === 'engineers_guild' ? "You need an engineer's guild"
+        : def.from === 'tunnelers_guild' ? "You need a tunneler's guild"
+        : def.from === 'keep' || def.from === 'dog_cage' ? 'They cannot be recruited'
         : 'You need a barracks';
     }
     const hall = from;
@@ -1992,6 +2389,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     updateRaids(dt);
     updateFires(dt);
     updatePits(dt);
+    updateCastle(dt);
 
     // Store sprites are part of the static list, so a pile changing level has to
     // invalidate it. sync() returns true only when what is DRAWN moved, not on
@@ -2047,6 +2445,9 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     for (const w of workers.workers) {
       addFigure(w.x, w.z, w.heading, workers.clipFor(w), w.phase);
     }
+    for (const p of priests) {
+      addFigure(p.x, p.z, p.heading, p.moving ? 'walk' : 'idle', p.phase);
+    }
     for (const sd of army.soldiers) {
       const body = unitSprite(sd.type);
       const act = sd.swing > 0 ? 'attack' : sd.moving ? 'walk' : 'idle';
@@ -2088,6 +2489,30 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         bias: footprintDepthBias(1, 1, rot),
         depth: depthKey(f.x + 0.5, f.z + 0.5, rot),
       });
+    }
+
+    const blaze = (
+      x: number, z: number, w: number, d: number, seed: number,
+    ) => {
+      const v = 1 + ((Math.floor(state.elapsed * 7) + seed) % 3);
+      const key = `pitch_fire_${v}_${rot}`;
+      if (!atlas.frames[key]) return;
+      const fx = x + w / 2, fz = z + d / 2;
+      const [ax, az] = spriteAnchor(fx, fz, 1);
+      figures.push({
+        key, x: ax, z: az, y: terrain.heightAt(fx, fz) + 0.4,
+        bias: footprintDepthBias(1, 1, rot) + 0.4,
+        depth: depthKey(fx, fz, rot),
+      });
+    };
+    for (const b of state.buildings) {
+      if (b.ablaze > 0) blaze(b.x, b.z, b.def.footprint[0], b.def.footprint[1], b.id);
+    }
+    for (const b of allEnemyBuildings()) {
+      if (b.ablaze > 0) {
+        const [w, d] = BUILDINGS[b.name].footprint;
+        blaze(b.x, b.z, w, d, b.x * 13 + b.z);
+      }
     }
 
     for (const a of herd.animals) {
@@ -2162,6 +2587,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
     updateRaids(dt);
     updateFires(dt);
     updatePits(dt);
+    updateCastle(dt);
       sync += dt;
       if (sync > 1) {
         sync = 0; state.assignWorkers(); workers.sync(); rescueStuckWorkers();
@@ -2201,11 +2627,14 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         n: b.name, x: b.x, z: b.z, staff: b.staff, hp: b.hp,
         held: { ...b.held } as Record<string, number>,
         ...(b.def.recipes?.length ? { r: b.recipe } : {}),
+        ...(b.def.gate ? { o: (b.open ? 1 : 0) as 0 | 1 } : {}),
+        ...(b.ablaze > 0 ? { a: b.ablaze } : {}),
       })),
       factions: factions.map(f => ({
         id: f.id,
         buildings: f.buildings.map(b => ({
           n: b.name, x: b.x, z: b.z, staff: b.staff, hp: b.hp, held: {},
+          ...(b.ablaze > 0 ? { a: b.ablaze } : {}),
         })),
         defeated: f.defeated,
         gold: f.lord.gold, stock: { ...f.lord.stock },
@@ -2221,6 +2650,13 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         ...(u.garrison
           ? { g: [u.garrison.x, u.garrison.z, u.garrison.sx, u.garrison.sz] as
                  [number, number, number, number] }
+          : {}),
+        ...(u.stance !== 'aggressive'
+          ? { k: (u.stance === 'stand_ground' ? 1 : 2) as 0 | 1 | 2 }
+          : {}),
+        ...(u.patrol
+          ? { p: [u.patrol.ax, u.patrol.az, u.patrol.bx, u.patrol.bz,
+                  u.patrol.toB ? 1 : 0] as [number, number, number, number, 0 | 1] }
           : {}),
       })),
       animals: herd.animals.map(a => ({
@@ -2269,8 +2705,10 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       b.hp = sb.hp;
       b.held = { ...sb.held } as typeof b.held;
       if (sb.r !== undefined) b.recipe = sb.r;
+      if (def.gate) b.open = sb.o !== 0;
+      if (sb.a) b.ablaze = sb.a;
       markArea(sb.x, sb.z, w, d);
-      if (!def.walkable) markSolid(sb.x, sb.z, w, d);
+      setPathing(sb.n, sb.x, sb.z, b.open);
     }
     for (const sf of sv.factions) {
       const f = factionOf(sf.id);
@@ -2279,9 +2717,12 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
         const def = BUILDINGS[sb.n];
         if (!def) continue;
         const [w, d] = def.footprint;
-        f.buildings.push({ name: sb.n, x: sb.x, z: sb.z, hp: sb.hp, staff: sb.staff });
+        f.buildings.push({
+          name: sb.n, x: sb.x, z: sb.z, hp: sb.hp, staff: sb.staff,
+          ablaze: sb.a ?? 0, open: true,
+        });
         markArea(sb.x, sb.z, w, d);
-        if (!def.walkable) markSolid(sb.x, sb.z, w, d);
+        setPathing(sb.n, sb.x, sb.z, true);
       }
       const ek = f.buildings.find(b => b.name === 'keep');
       if (ek) f.keep = { x: ek.x + 1, z: ek.z + 1 };
@@ -2313,6 +2754,11 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       if (!u) continue;
       u.hp = su.hp;
       if (su.g) u.garrison = { x: su.g[0], z: su.g[1], sx: su.g[2], sz: su.g[3] };
+      if (su.k === 1) u.stance = 'stand_ground';
+      else if (su.k === 2) u.stance = 'defensive';
+      if (su.p) {
+        u.patrol = { ax: su.p[0], az: su.p[1], bx: su.p[2], bz: su.p[3], toB: su.p[4] === 1 };
+      }
     }
 
     herd.animals.length = 0;
@@ -2386,7 +2832,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       if (!c.ok) return c.reason;
       // same rule the player's click goes through, so tests reflect the game
       const [gw, gd] = BUILDINGS[name].footprint;
-      if (!BUILDINGS[name].walkable) {
+      if (!BUILDINGS[name].walkable && !BUILDINGS[name].gate) {
         if (wouldSealSomethingOff(x, z, gw, gd)) {
           paths.fill(x, z, gw, gd, false);
           return 'would block the way';
@@ -2399,7 +2845,7 @@ async function main(chosen: MapDef, restore: SaveGame | null = null) {
       if (built) {
         const b = state.buildings[state.buildings.length - 1];
         markArea(b.x, b.z, b.def.footprint[0], b.def.footprint[1]);
-        if (!b.def.walkable) markSolid(b.x, b.z, b.def.footprint[0], b.def.footprint[1]);
+        setPathing(b.name, b.x, b.z, b.open);
         workers.sync();
         staticDirty = true;
       }

@@ -1,5 +1,6 @@
 import {
   SOLDIER_TYPES, GARRISON_RANGE_BONUS, RANGED_THRESHOLD, type SoldierType,
+  type Stance,
 } from './defs';
 import type { PathNode } from './pathfind';
 
@@ -62,6 +63,10 @@ export interface Soldier {
   garrison: GarrisonPost | null;
   /** Where he is walking to climb up, if he has been sent to man something. */
   mountAt: GarrisonPost | null;
+  /** How he behaves when not under a move order. */
+  stance: Stance;
+  /** Two-point patrol. `toB` is which end he is walking toward. */
+  patrol: { ax: number; az: number; bx: number; bz: number; toB: boolean } | null;
 }
 
 /** What a siege engine has found to knock down. */
@@ -124,7 +129,7 @@ export class Army {
       hp: def.hp, moving: false, selected: false,
       path: [], tx: x, tz: z,
       target: null, cooldown: Math.random() * 0.4, swing: 0, ordered: false,
-      garrison: null, mountAt: null,
+      garrison: null, mountAt: null, stance: 'aggressive', patrol: null,
     };
     this.soldiers.push(s);
     return s;
@@ -193,23 +198,51 @@ export class Army {
    * routed to the same tile: a dozen soldiers sent to one tile arrive, find it
    * occupied by each other, and mill about on the spot.
    */
-  orderMove(x: number, z: number): number {
+  orderMove(x: number, z: number, ordered = true): number {
     const sel = this.selected;
     if (!sel.length) return 0;
     const side = Math.ceil(Math.sqrt(sel.length));
-    let ordered = 0;
+    let n = 0;
     sel.forEach((s, i) => {
       const ox = (i % side) - (side - 1) / 2;
       const oz = Math.floor(i / side) - (side - 1) / 2;
       if (!this.send(s, x + ox * 1.1, z + oz * 1.1)) return;
-      s.ordered = true;
+      s.ordered = ordered;
       s.target = null;
-      // A move order is also the order to come down.
       s.garrison = null;
       s.mountAt = null;
-      ordered++;
+      s.patrol = null;
+      n++;
     });
-    return ordered;
+    return n;
+  }
+
+  /** March without ignoring fights along the way. */
+  orderAttackMove(x: number, z: number): number {
+    return this.orderMove(x, z, false);
+  }
+
+  /** Walk between two points until given a new order. */
+  orderPatrol(ax: number, az: number, bx: number, bz: number): number {
+    const sel = this.selected;
+    if (!sel.length) return 0;
+    let n = 0;
+    for (const s of sel) {
+      if (!this.send(s, bx, bz)) continue;
+      s.ordered = true;
+      s.target = null;
+      s.garrison = null;
+      s.mountAt = null;
+      s.patrol = { ax, az, bx, bz, toB: true };
+      n++;
+    }
+    return n;
+  }
+
+  setStance(stance: Stance): number {
+    let n = 0;
+    for (const s of this.selected) { s.stance = stance; n++; }
+    return n;
   }
 
   /** Route one unit to a point. Returns false if there is no way there. */
@@ -243,7 +276,15 @@ export class Army {
   /** Can `s` touch `o` at all? A wall puts a man out of a swordsman's reach. */
   private canHit(s: Soldier, o: Soldier): boolean {
     if (!o.garrison) return true;
-    return Army.reachOf(s) >= RANGED_THRESHOLD;
+    if (Army.reachOf(s) >= RANGED_THRESHOLD) return true;
+    // Assassins and laddermen climb; a planted ladder or siege tower lets the
+    // rest of the column fight the walkway as if it were ground.
+    if (s.def.climb) return true;
+    const gx = o.garrison.x, gz = o.garrison.z;
+    return this.soldiers.some(u =>
+      u.side === s.side && u.hp > 0
+      && ((u.def.ladder || u.def.siegeTower)
+          && Math.hypot(u.x - gx, u.z - gz) < 2.4));
   }
 
   /** Nearest living unit of the other side, within `reach`. */
@@ -275,7 +316,7 @@ export class Army {
   /** Send one man to a post. Used by the player's orders and by the lord. */
   postTo(s: Soldier, x: number, z: number, cx: number, cz: number,
          spread = 0.55): boolean {
-    if (s.def.siege) return false;
+    if (s.def.siege && !s.def.towerEngine) return false;
     if (!this.send(s, cx, cz)) return false;
     const n = this.garrisonOf(x, z).length
       + this.soldiers.filter(o => o.mountAt
@@ -304,6 +345,23 @@ export class Army {
     s.x = s.garrison.sx;
     s.z = s.garrison.sz;
     s.path = [];
+  }
+
+  /** Flip a patrol to the other end once this end is reached. */
+  private continuePatrol(s: Soldier): void {
+    const p = s.patrol;
+    if (!p) return;
+    p.toB = !p.toB;
+    const x = p.toB ? p.bx : p.ax;
+    const z = p.toB ? p.bz : p.az;
+    if (this.send(s, x, z)) s.ordered = true;
+  }
+
+  /** A portable shield covering this man. */
+  private shielded(s: Soldier): boolean {
+    return this.soldiers.some(u =>
+      u.side === s.side && u.hp > 0 && u.def.shield
+      && Math.hypot(u.x - s.x, u.z - s.z) <= 2.2);
   }
 
   /** Everyone posted on a given tile. */
@@ -371,10 +429,13 @@ export class Army {
       if (foe && (foe.hp <= 0 || foe.side === s.side)) foe = null;
 
       const reach = Army.reachOf(s);
-      const aggro = reach + AGGRO_MARGIN;
+      const aggro = s.stance === 'defensive' ? reach
+                  : s.stance === 'stand_ground' ? reach + 0.4
+                  : reach + AGGRO_MARGIN;
       if (foe && Math.hypot(foe.x - s.x, foe.z - s.z) > aggro) foe = null;
 
-      // A unit under a move order keeps marching. Everything else looks around.
+      // A unit under a move order keeps marching. Stand-ground and defensive
+      // still look around, but they will not leave their post to chase.
       if (!foe && !(s.ordered && s.moving)) foe = this.findFoe(s, aggro);
       s.target = foe ? foe.id : null;
       if (!foe) continue;
@@ -384,7 +445,7 @@ export class Army {
         engaged.add(s.id);
         s.moving = false;
         s.path = [];
-        if (s.cooldown <= 0) {
+        if (s.cooldown <= 0 && s.def.damage > 0) {
           // A little spread on every blow. With simultaneous resolution and no
           // variance, two identical units ALWAYS kill each other on the same
           // tick -- correct, but it makes every even fight play out identically
@@ -394,7 +455,7 @@ export class Army {
           s.cooldown = s.def.cooldown;
           s.swing = SWING_TIME;
         }
-      } else if (!s.moving && !s.garrison) {
+      } else if (!s.moving && !s.garrison && s.stance === 'aggressive') {
         // A man on a wall never climbs down to chase. That is the whole
         // bargain: he gives up mobility for reach and cover.
         this.send(s, foe.x, foe.z);
@@ -403,7 +464,8 @@ export class Army {
 
     for (const b of wallBlows) b.t.hit(b.amount);
     for (const b of blows) {
-      b.on.hp -= b.amount;
+      const amount = this.shielded(b.on) ? Math.max(1, Math.ceil(b.amount * 0.5)) : b.amount;
+      b.on.hp -= amount;
       // Being hit clears a march order: a column that walks on while being cut
       // down from behind looks broken, whatever the orders say.
       b.on.ordered = false;
@@ -421,13 +483,19 @@ export class Army {
           if (s.path.length) { s.path.shift(); continue; }
           s.moving = false; s.ordered = false;
           this.mountIfAsked(s);
+          this.continuePatrol(s);
           break;
         }
         s.heading = Math.atan2(dz, dx);
         if (d <= budget) {
           s.x = wp.x; s.z = wp.z; budget -= d;
           if (s.path.length) s.path.shift();
-          else { s.moving = false; s.ordered = false; this.mountIfAsked(s); break; }
+          else {
+            s.moving = false; s.ordered = false;
+            this.mountIfAsked(s);
+            this.continuePatrol(s);
+            break;
+          }
         } else {
           s.x += (dx / d) * budget; s.z += (dz / d) * budget; budget = 0;
         }
