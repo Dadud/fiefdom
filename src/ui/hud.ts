@@ -586,7 +586,9 @@ export class Hud {
       'double-click all of a kind &nbsp; right-click move<br>' +
       '<b>shift-right-click</b> attack-move &nbsp; <b>P</b> patrol<br>' +
       'right-click your <b>wall</b> (needs stairs) to man it<br>' +
+      'posted men walk the battlements to another wall<br>' +
       'click a <b>gate</b> to open or close it<br>' +
+      'idle peasants <b>dig</b> the moat you paint; wells fight fires<br>' +
       '<b>Z/X/V</b> stance &nbsp; <b>C</b> repair &nbsp; <b>X</b> demolish<br>' +
       '<b>F</b> lights your pitch ditches &nbsp; <b>Esc</b> pause / save';
 
