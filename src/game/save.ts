@@ -12,7 +12,7 @@ import type { MapDef } from './maps';
  * trees have been felled.
  */
 
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 export const SLOTS = 3;
 
 const KEY = (slot: number) => `fiefdom.save.${slot}`;
@@ -21,6 +21,8 @@ const BOOT = 'fiefdom.boot';
 export interface SavedBuilding {
   n: string; x: number; z: number; staff: number; hp: number;
   held: Record<string, number>;
+  /** Workshop recipe index. Omitted when the building has one product. */
+  r?: number;
 }
 
 export interface SavedSoldier {

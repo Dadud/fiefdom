@@ -1,6 +1,7 @@
 import {
-  BUILDINGS, RATIONS, TAX_LEVELS, ALL_RESOURCES, FOOD_RESOURCES,
-  STOCKPILE_TILE_CAPACITY, GRANARY_TILE_CAPACITY, SOLDIER_TYPES, isFood,
+  BUILDINGS, RATIONS, TAX_LEVELS, ALL_RESOURCES, FOOD_RESOURCES, RAW_RESOURCES,
+  WEAPON_RESOURCES, STOCKPILE_TILE_CAPACITY, GRANARY_TILE_CAPACITY, ARMOURY_CAPACITY,
+  SOLDIER_TYPES, isFood, isWeapon, currentProduction,
   type Resource,
 } from './defs';
 import type { Army, Soldier } from './army';
@@ -55,6 +56,9 @@ export const BUILD_PLAN: { name: string; want: number }[] = [
   { name: 'bakery', want: 1 },
   { name: 'hunter', want: 2 },        // feed them BEFORE housing more of them
   { name: 'barracks', want: 1 },      // nothing military until here
+  { name: 'armoury', want: 1 },
+  { name: 'poleturner', want: 1 },
+  { name: 'fletcher', want: 1 },
   { name: 'hovel', want: 6 },
   { name: 'stockpile', want: 14 },
   { name: 'iron_mine', want: 1 },
@@ -68,6 +72,9 @@ export const BUILD_PLAN: { name: string; want: number }[] = [
   { name: 'wall', want: 28 },
   { name: 'tower', want: 2 },
   { name: 'siege_camp', want: 1 },
+  { name: 'blacksmith', want: 1 },
+  { name: 'tanner', want: 1 },
+  { name: 'armourer', want: 1 },
   { name: 'wheat_farm', want: 3 },
   { name: 'hunter', want: 4 },
   { name: 'hovel', want: 8 },
@@ -192,10 +199,13 @@ export class Lord {
         .reduce((n, f) => n + Math.ceil(this.stock[f] / GRANARY_TILE_CAPACITY), 0);
       return (mine + Math.max(0, bays - used)) * GRANARY_TILE_CAPACITY - this.stock[r];
     }
+    if (isWeapon(r)) {
+      return this.count('armoury') * ARMOURY_CAPACITY
+        - WEAPON_RESOURCES.reduce((n, x) => n + this.stock[x], 0);
+    }
     const squares = this.count('stockpile');
-    const raws = ALL_RESOURCES.filter(x => !isFood(x));
     const mine = Math.ceil(this.stock[r] / STOCKPILE_TILE_CAPACITY);
-    const used = raws
+    const used = RAW_RESOURCES
       .reduce((n, x) => n + Math.ceil(this.stock[x] / STOCKPILE_TILE_CAPACITY), 0);
     return (mine + Math.max(0, squares - used)) * STOCKPILE_TILE_CAPACITY - this.stock[r];
   }
@@ -232,7 +242,8 @@ export class Lord {
   private produce(dt: number): void {
     for (const b of this.world.buildings()) {
       const def = BUILDINGS[b.name];
-      const prod = def?.produces;
+      if (!def) continue;
+      const prod = currentProduction({ def, recipe: 0 });
       if (!prod || b.staff < (def.workers ?? 0) || (def.workers ?? 0) === 0) continue;
       // A quarry with no ox tether in range has nowhere to put its stone --
       // exactly as for the player. Without this he quarried for free while the
@@ -360,10 +371,10 @@ export class Lord {
   /** What he can afford to raise, hardest first. */
   private nextType(): string | null {
     const wants: string[] = [];
-    if (this.elapsed > LORD.siegeAfter && this.count('siege_camp') > 0) {
-      wants.push('ram', 'catapult');
+      if (this.elapsed > LORD.siegeAfter && this.count('siege_camp') > 0) {
+      wants.push('ram', 'catapult', 'trebuchet');
     }
-    wants.push('swordsman', 'archer', 'spearman');
+    wants.push('swordsman', 'maceman', 'archer', 'spearman');
     // Shuffled a little so he does not field one monotonous unit type.
     const roll = Math.random();
     const order = roll < 0.45 ? wants : [...wants].reverse();

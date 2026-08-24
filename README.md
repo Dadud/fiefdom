@@ -417,6 +417,16 @@ on and off every time the last loaf was baked and instantly eaten -- 19 flips in
 a momentarily empty granary into a small dip and sustained famine into the full
 -40. Flicker measured afterwards: 1.
 
+Religion and fear sit on the same list. A chapel blesses a dozen people, a
+church thirty, a cathedral sixty; coverage eases like ale, and full coverage
+is +10. Gardens and statues pull the town kind (happier, slower labour);
+gallows and stocks pull it cruel (the reverse). An overcrowded town without
+an apothecary picks up disease on top of the housing penalty.
+
+Castle extras that the original would miss: stairs onto the wall-walk, a
+lookout tower, a moat that nearly stops siege engines, killing pits that
+cut up anyone walking over them, and wells that drown nearby pitch-fire.
+
 ## The food chains
 
 Four foods reach the granary, and **variety is what pays**: the popularity bonus
@@ -618,17 +628,17 @@ you satisfy the guard.
 
 ## M2, part two: soldiers
 
-**No weapons chain.** Stronghold routes iron through a blacksmith and an armoury
-before you get a swordsman; here you buy the man at the barracks. The trade-off
-is kept elsewhere and is still real: every recruit costs gold, costs a peasant
-out of the idle pool, and then goes on eating and occupying housing while
-producing nothing. `population` and `idle` are independent counters, so
-`idle -= 1` is the whole accounting — the soldier is still a mouth to feed.
+**Weapons chain.** Iron and wood are not troops. A fletcher turns wood into
+bows or crossbows, a poleturner into spears or pikes, a blacksmith into maces
+or swords; the tanner and armourer make the leather and metal that armoured
+men wear. Those finished arms sit in the **armoury**, and the barracks spends
+them. A swordsman is 40 gold plus a sword and a hauberk that someone actually
+made.
 
-Armoured troops cost **iron directly** (swordsman: 80g + 4 iron; archer 40g +
-2 wood; spearman 20g). Without that, nothing in the game consumes iron or pitch
-at all — they are mined and then only ever sold — and the iron mine exists
-purely for trade.
+Arabian troops skip the chain: they are hired at the **mercenary post** for
+gold, and they bring their own arms. That is the original's distinction, and
+it is why a town that never mined iron can still field an army -- an expensive
+one.
 
 `Army` is deliberately separate from `WorkerPool`. Workers are driven BY their
 building through a production state machine and have no will of their own;
