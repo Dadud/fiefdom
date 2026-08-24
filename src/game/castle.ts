@@ -155,6 +155,13 @@ export function defOf(name: string): BuildingDef | undefined {
   return BUILDINGS[name];
 }
 
+/** Flip a gate or drawbridge. Returns the new open state, or null if not a gate. */
+export function toggleGateOpen(b: { def: { gate?: boolean }; open: boolean }): boolean | null {
+  if (!b.def.gate) return null;
+  b.open = !b.open;
+  return b.open;
+}
+
 /**
  * Assertions for the castle verbs. Run from boot and from the verify script
  * so a broken stair rule cannot ship as a silent decoration.

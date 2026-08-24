@@ -13,5 +13,6 @@
     "noEmit": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "tools"]
+  "include": ["src", "tools"],
+  "exclude": ["src/**/*.verify.ts"]
 }
